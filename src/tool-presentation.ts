@@ -69,6 +69,8 @@ const FOCUSED_TITLES: Record<string, string> = {
   bw_write_query: 'Create and change queries',
   bw_write_planning: 'Create and change planning objects',
   bw_write_process_chain: 'Create and change process chains',
+  bw_write_bpf: 'Create and change Business Process Flow templates',
+  bw_run_bpf: 'Run Business Process Flow instances',
   bw_manage: 'Manage transports, locks and settings',
   [DESCRIBE_TOOL]: 'Describe the tools and their operations',
 };
@@ -76,6 +78,7 @@ const FOCUSED_TITLES: Record<string, string> = {
 const SPELLING: Record<string, string> = {
   adso: 'aDSO',
   afo: 'Analysis for Office',
+  bpf: 'BPF',
   ckf: 'CKF',
   rkf: 'RKF',
   dtp: 'DTP',

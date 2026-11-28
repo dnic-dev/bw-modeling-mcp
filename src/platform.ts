@@ -307,6 +307,8 @@ const COLLECTION_NEEDS: Record<string, string[]> = {
  * ICF logon error page, and the monitoring OData services are not registered at all
  * ("no service found for name …").
  */
+const BPF_SERVICES = 'the Business Process Flow services of the BPC web client for BW/4HANA';
+
 const BW4_ONLY: Record<string, string> = {
   // Request monitor — /sap/bc/http/sap/bw4/v1/manage.
   bw_list_requests: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
@@ -342,6 +344,50 @@ const BW4_ONLY: Record<string, string> = {
   bw_list_remodeling_requests: 'the remodeling monitor OData service (RV_C_RSCNVMONITOR_CDS)',
   bw_get_remodeling_request: 'the remodeling monitor OData service (RV_C_RSCNVMONITOR_CDS)',
   bw_run_remodeling: 'the remodeling monitor OData service (RV_C_RSCNVMONITOR_CDS)',
+
+  // Business Process Flows — the services of the BPC 11 web client (/sap/bw/ina repository actions,
+  // /sap/bw/cs). BPC 11 runs on BW/4HANA only; a classic release carries another BPC with another client.
+  bw_activate_bpf_template: BPF_SERVICES,
+  bw_add_bpf_action: BPF_SERVICES,
+  bw_add_bpf_activity: BPF_SERVICES,
+  bw_add_bpf_template_to_transport: BPF_SERVICES,
+  bw_approve_bpf_activity: BPF_SERVICES,
+  bw_archive_bpf_instance: BPF_SERVICES,
+  bw_change_bpf_instance_owner: BPF_SERVICES,
+  bw_complete_bpf_activity: BPF_SERVICES,
+  bw_copy_bpf_template: BPF_SERVICES,
+  bw_create_bpf_instance: BPF_SERVICES,
+  bw_create_bpf_template: BPF_SERVICES,
+  bw_delete_bpf_instance: BPF_SERVICES,
+  bw_delete_bpf_template_draft: BPF_SERVICES,
+  bw_edit_bpf_template: BPF_SERVICES,
+  bw_finalize_bpf_instance: BPF_SERVICES,
+  bw_get_bpf_instance: BPF_SERVICES,
+  bw_get_bpf_monitor: BPF_SERVICES,
+  bw_get_bpf_report_variables: BPF_SERVICES,
+  bw_get_bpf_template: BPF_SERVICES,
+  bw_list_bpf_instances: BPF_SERVICES,
+  bw_list_bpf_reopen_activities: BPF_SERVICES,
+  bw_list_bpf_template_versions: BPF_SERVICES,
+  bw_list_bpf_templates: BPF_SERVICES,
+  bw_list_bpf_todo: BPF_SERVICES,
+  bw_list_bpf_web_applications: BPF_SERVICES,
+  bw_move_bpf_action: BPF_SERVICES,
+  bw_move_bpf_activity: BPF_SERVICES,
+  bw_new_bpf_template_version: BPF_SERVICES,
+  bw_reject_bpf_activity: BPF_SERVICES,
+  bw_remove_bpf_action: BPF_SERVICES,
+  bw_remove_bpf_activity: BPF_SERVICES,
+  bw_reopen_bpf_activity: BPF_SERVICES,
+  bw_reset_bpf_instance: BPF_SERVICES,
+  bw_resume_bpf_instance: BPF_SERVICES,
+  bw_start_bpf_instance: BPF_SERVICES,
+  bw_suspend_bpf_instance: BPF_SERVICES,
+  bw_unlock_bpf_template: BPF_SERVICES,
+  bw_update_bpf_action: BPF_SERVICES,
+  bw_update_bpf_activity: BPF_SERVICES,
+  bw_update_bpf_template: BPF_SERVICES,
+  bw_validate_bpf_template: BPF_SERVICES,
 };
 
 /**

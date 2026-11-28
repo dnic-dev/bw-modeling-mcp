@@ -877,6 +877,11 @@ export class BwClient {
     return this.opts.language;
   }
 
+  /** The SAP client as configured, where it is sent with requests at all (not in cookie mode). */
+  public get sapClient(): string | undefined {
+    return this.opts.auth.kind === 'cookies' ? undefined : this.opts.client;
+  }
+
   public clearCsrfToken(): void {
     this.csrfToken = null;
   }
