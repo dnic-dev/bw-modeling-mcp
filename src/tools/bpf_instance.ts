@@ -22,8 +22,8 @@ import {
 
 type Format = 'text' | 'raw';
 
-export const INSTANCE_STATUS: Record<string, string> = { IN: 'created or suspended', AC: 'active' };
-export const ACTIVITY_STATUS: Record<string, string> = { OP: 'open', PE: 'pending, a predecessor is open' };
+export const INSTANCE_STATUS: Record<string, string> = { IN: 'created or suspended', AC: 'active', WF: 'all activities completed, waiting to be finalized', FI: 'finalized' };
+export const ACTIVITY_STATUS: Record<string, string> = { OP: 'open', PE: 'pending, a predecessor is open', CO: 'completed' };
 
 // ── Request forms ────────────────────────────────────────────────────────────
 

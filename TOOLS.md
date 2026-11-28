@@ -669,7 +669,7 @@ The process monitor of an environment: every process instance visible to the cal
 The instances of a template, of all versions or of one `version`.
 
 ### `bw_get_bpf_instance` _(Read only)_
-One instance: status (`IN` created or suspended, `AC` active), context values, owner, template version, and its activity instances with ordinal, name, value of the driving dimension, status (`OP` open, `PE` pending), performers and id. An activity instance without a performer is named in a note: it is in nobody's to-do list and cannot be completed. There is one activity instance per activity and value of the driving dimension. An instance stays on the template version it was created with; when that is not the released one, the answer says so.
+One instance: status (`IN` created or suspended, `AC` active, `WF` waiting to be finalized, `FI` finalized), context values, owner, template version, and its activity instances with ordinal, name, value of the driving dimension, status (`OP` open, `PE` pending, `CO` completed), performers and id. An activity instance without a performer is named in a note: it is in nobody's to-do list and cannot be completed. There is one activity instance per activity and value of the driving dimension. An instance stays on the template version it was created with; when that is not the released one, the answer says so.
 
 ### `bw_list_bpf_todo` _(Read only)_
 The to-do list of the calling user: the instances with something to do, or with `instance_id` the activities of that instance.
@@ -681,7 +681,7 @@ The activities of an instance that can be reopened.
 Create an instance of a template with `context` — one `{dimension, member}` per identity dimension, the member in internal format (the composed key for a compounded characteristic) — and `owners`. The released version of the template is used unless `template_version` names another. A missing context value, or one for a dimension that is not an identity dimension, is refused before anything is created. `performers` and `performer_teams` are assigned to every activity instance right after creating, as the second step of the creation dialog of the web client does; without them the instance has no performers, unless the template supplies them. `start: true` starts the instance in the same call.
 
 ### `bw_start_bpf_instance`, `bw_suspend_bpf_instance`, `bw_resume_bpf_instance`, `bw_reset_bpf_instance`, `bw_finalize_bpf_instance`, `bw_archive_bpf_instance`
-Change the state of an instance. Each answers with the instance as a fresh read returns it.
+Change the state of an instance. Each answers with the instance as a fresh read returns it. An instance is finalized once all its activities are completed (status `WF`); before that BPC refuses.
 
 ### `bw_delete_bpf_instance`
 Delete an instance. An instance is deleted while suspended: an active one is refused unless `suspend_first: true` asks to suspend it in the same call.
