@@ -159,7 +159,7 @@ import {
 } from './tools/bpf_write.js';
 import {
   bwGetBpfMonitor, bwListBpfInstances, bwGetBpfInstance, bwListBpfTodo, bwListBpfReopenActivities,
-  bwCreateBpfInstance, bwBpfInstanceAction, bwDeleteBpfInstance, bwChangeBpfInstanceOwner, bwBpfActivityAction,
+  bwCreateBpfInstance, bwBpfInstanceAction, bwDeleteBpfInstance, bwChangeBpfInstanceOwner, bwSetBpfActivityPerformers, bwBpfActivityAction,
 } from './tools/bpf_instance.js';
 
 // Map the snake_case trigger_event tool argument to the TriggerEventConfig shape.
@@ -7825,7 +7825,7 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_get_bpf_instance',
       description:
-        'Read one BPF process instance: status, context values, owner, template version, and its activity instances with ordinal, name, value of the driving dimension, status and id. ' +
+        'Read one BPF process instance: status, context values, owner, template version, and its activity instances with ordinal, name, value of the driving dimension, status, performers and id. ' +
         'Says so when the instance runs on an earlier template version than the released one.',
       inputSchema: { type: 'object', properties: { environment: BPF_ENVIRONMENT, instance_id: BPF_INSTANCE, format: BPF_FORMAT }, required: ['environment', 'instance_id'] },
     },
@@ -7847,7 +7847,7 @@ const TOOL_DEFINITIONS = [
       name: 'bw_create_bpf_instance',
       description:
         'Create a process instance of a BPF template: one context value per identity dimension, in internal format, and the owners. ' +
-        'Uses the released version of the template unless another is named, refuses when a context value is missing, and starts the instance when asked to.',
+        'Uses the released version of the template unless another is named, refuses when a context value is missing, assigns performers to the activity instances when given, and starts the instance when asked to.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -7868,6 +7868,8 @@ const TOOL_DEFINITIONS = [
           owners: { type: 'array', items: { type: 'string' }, description: 'Users who own the instance (e.g. ["USERNAME"]).' },
           template_version: { type: 'string', description: 'Template version to create the instance on. Default: the released version.' },
           start: { type: 'boolean', description: 'Start the instance right after creating it (default false).' },
+          performers: { type: 'array', items: { type: 'string' }, description: "Users who perform the activities; assigned to every activity instance right after creating. Without performers the activities are in nobody's to-do list." },
+          performer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who perform the activities, assigned the same way.' },
         },
         required: ['environment', 'template_id', 'context', 'owners'],
       },
@@ -7905,6 +7907,25 @@ const TOOL_DEFINITIONS = [
           owners: { type: 'array', items: { type: 'string' }, description: 'The users who own the instance from now on.' },
         },
         required: ['environment', 'instance_id', 'owners'],
+      },
+    },
+    {
+      name: 'bw_set_bpf_activity_performers',
+      description:
+        'Set the performers of the activity instances of a BPF process instance: of all of them, or of the one that activity (with member) or activity_instance_id names. ' +
+        "The users and teams given replace the performers in place. An activity instance without a performer is in nobody's to-do list and cannot be completed.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          environment: BPF_ENVIRONMENT,
+          instance_id: BPF_INSTANCE,
+          performers: { type: 'array', items: { type: 'string' }, description: 'Users who perform the activity from now on (e.g. ["USERNAME"]).' },
+          performer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who perform the activity from now on.' },
+          activity: { type: ['string', 'number'], description: 'Only this activity, by name or ordinal. Default: every activity instance.' },
+          member: { type: 'string', description: 'Value of the driving dimension, where the activity has an instance per value.' },
+          activity_instance_id: { type: 'string', description: 'Only this activity instance, by id.' },
+        },
+        required: ['environment', 'instance_id'],
       },
     },
     ...(['complete', 'reopen', 'approve', 'reject'] as const).map((verb) => ({
@@ -9754,6 +9775,9 @@ async function handleToolCall(
         break;
       case 'bw_change_bpf_instance_owner':
         text = await bwChangeBpfInstanceOwner(client, args as unknown as Parameters<typeof bwChangeBpfInstanceOwner>[1]);
+        break;
+      case 'bw_set_bpf_activity_performers':
+        text = await bwSetBpfActivityPerformers(client, args as unknown as Parameters<typeof bwSetBpfActivityPerformers>[1]);
         break;
       case 'bw_complete_bpf_activity':
       case 'bw_reopen_bpf_activity':

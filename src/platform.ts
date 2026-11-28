@@ -381,6 +381,7 @@ const BW4_ONLY: Record<string, string> = {
   bw_reopen_bpf_activity: BPF_SERVICES,
   bw_reset_bpf_instance: BPF_SERVICES,
   bw_resume_bpf_instance: BPF_SERVICES,
+  bw_set_bpf_activity_performers: BPF_SERVICES,
   bw_start_bpf_instance: BPF_SERVICES,
   bw_suspend_bpf_instance: BPF_SERVICES,
   bw_unlock_bpf_template: BPF_SERVICES,

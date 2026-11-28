@@ -370,6 +370,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
       op('archive_instance', 'bw_archive_bpf_instance'),
       op('delete_instance', 'bw_delete_bpf_instance'),
       op('change_instance_owner', 'bw_change_bpf_instance_owner'),
+      op('set_activity_performers', 'bw_set_bpf_activity_performers'),
       op('complete_activity', 'bw_complete_bpf_activity'),
       op('reopen_activity', 'bw_reopen_bpf_activity'),
       op('approve_activity', 'bw_approve_bpf_activity'),

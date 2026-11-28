@@ -51,6 +51,21 @@ export function instanceCreateData(templateId: string, version: string, context:
 export const instancesData = (instanceIds: string[]): Json => ({ Instances: instanceIds });
 export const activityInstsData = (activityInstIds: string[]): Json => ({ ActivityInsts: activityInstIds });
 
+/** Role of a person on an activity instance: O performs it. */
+export const PERFORMER_ROLE = 'O';
+
+/**
+ * `Data` of change_assignment on ACTY: per activity instance the complete list of its performers,
+ * users and teams, as the assignment dialog of the web client sends it.
+ */
+export function activityAssignmentData(activityInstIds: string[], users: string[], teams: string[] = []): Json {
+  const people = [
+    ...users.map((u) => ({ HumanRole: PERFORMER_ROLE, IsTeam: false, UserTeamId: upper(u) })),
+    ...teams.map((t) => ({ HumanRole: PERFORMER_ROLE, IsTeam: true, UserTeamId: upper(t) })),
+  ];
+  return { ActivityInsts: activityInstIds.map((id) => ({ ActivityInstId: id, PeopleAssignments: people })) };
+}
+
 // ── Reading an answer ────────────────────────────────────────────────────────
 
 function memberText(value: unknown): string {
@@ -104,23 +119,57 @@ function describeInstanceRow(row: Json): string {
   return `- ${parts.filter(Boolean).join(' · ')}`;
 }
 
+const activityNameOf = (row: Json): string => text(ci(row, 'ActivityName', 'Name')) || text(ci(ci(row, 'Activity'), 'ActivityName'));
+
+/** The people assigned to an activity instance, by role. `undefined` when the row carries no assignment list at all. */
+export function activityPeople(row: Json): { performers: string[]; others: string[] } | undefined {
+  const list = ci(row, 'PeopleAssignments');
+  if (!Array.isArray(list)) return undefined;
+  const performers: string[] = [];
+  const others: string[] = [];
+  for (const p of list as Json[]) {
+    const id = text(ci(p, 'UserTeamId', 'UserId')).trim();
+    if (!id) continue;
+    const label = ci(p, 'IsTeam') === true ? `team ${id}` : id;
+    const role = text(ci(p, 'HumanRole')).trim().toUpperCase();
+    if (!role || role === PERFORMER_ROLE) performers.push(label);
+    else others.push(`${label} (role ${role})`);
+  }
+  return { performers, others };
+}
+
 function describeActivityRow(row: Json): string {
   const status = statusOf(row);
   const dimRaw = ci(row, 'Dim', 'DimName');
   const dim = dimRaw && typeof dimRaw === 'object' ? text(ci(dimRaw, 'DimName')) : text(dimRaw);
-  const name = text(ci(row, 'ActivityName', 'Name')) || text(ci(ci(row, 'Activity'), 'ActivityName'));
+  const name = activityNameOf(row);
   const member = memberText(ci(row, 'Member'));
+  const people = activityPeople(row);
   const parts = [
     `[${text(ci(row, 'ActivityOrdinal')) || '?'}] ${name || '(no name)'}`,
     (dim || member) && `${dim || 'driving dimension'}=${member || '?'}`,
     `status ${labelled(status, ACTIVITY_STATUS)}`,
+    people && `performer ${people.performers.join(', ') || 'none'}`,
+    people && people.others.length > 0 && people.others.join(', '),
     `id ${text(ci(row, 'ActivityInstId')) || '?'}`,
   ];
   return parts.filter(Boolean).join(' · ');
 }
 
-export function formatInstance(environment: string, instance: Json, notes: string[] = []): string {
+/** The note for activity instances nobody is assigned to: they are in no to-do list and cannot be completed. */
+export function missingPerformerNote(instance: Json): string | undefined {
+  const without = activityInstances(instance).filter((a) => activityPeople(a)?.performers.length === 0);
+  if (without.length === 0) return undefined;
+  return (
+    `${without.length} activity instance(s) have no performer: ${without.map((a) => `[${text(ci(a, 'ActivityOrdinal'))}] ${activityNameOf(a)}`).join(', ')}. ` +
+    "Such an activity is in nobody's to-do list and cannot be completed; assign performers with set_activity_performers (bw_set_bpf_activity_performers)."
+  );
+}
+
+export function formatInstance(environment: string, instance: Json, extraNotes: string[] = []): string {
   const activities = activityInstances(instance);
+  const missing = missingPerformerNote(instance);
+  const notes = [...extraNotes, ...(missing ? [missing] : [])];
   return [
     `BPF process instance ${idOf(instance) || '?'} in environment ${upper(environment)}`,
     `Template: ${templateOf(instance) || '?'}, template version ${versionOf(instance) || '?'}`,
@@ -266,6 +315,8 @@ export interface CreateInstanceArgs {
   owners: string[];
   template_version?: string;
   start?: boolean;
+  performers?: string[];
+  performer_teams?: string[];
 }
 
 export async function bwCreateBpfInstance(client: BpfClient, args: CreateInstanceArgs): Promise<string> {
@@ -303,6 +354,17 @@ export async function bwCreateBpfInstance(client: BpfClient, args: CreateInstanc
     throw new Error(`CREATE answered without an instance id, so the instance cannot be confirmed. Validation: ${JSON.stringify(validation ?? data ?? null).slice(0, 400)}`);
   }
   let headline = `Created instance ${instanceId} of template ${key} version ${version}.`;
+  if (args.performers?.length || args.performer_teams?.length) {
+    const created = await readInstance(client, args.environment, instanceId);
+    const ids = activityInstances(created).map((a) => text(ci(a, 'ActivityInstId')).trim()).filter(Boolean);
+    if (ids.length > 0) {
+      await ina(client, args.environment, 'change_assignment', {
+        What: 'ACTY',
+        Data: activityAssignmentData(ids, args.performers ?? [], args.performer_teams ?? []),
+      });
+      headline += ` Assigned the performers to ${ids.length} activity instance(s).`;
+    }
+  }
   if (args.start) {
     await ina(client, args.environment, 'start', { What: 'INST', Data: instancesData([instanceId]) });
     headline += ' Started it.';
@@ -368,6 +430,44 @@ export async function bwChangeBpfInstanceOwner(client: BpfClient, args: { enviro
   return reread(client, args.environment, id, `Changed the owner of instance ${id}.`);
 }
 
+export interface SetPerformersArgs {
+  environment: string;
+  instance_id: string;
+  performers?: string[];
+  performer_teams?: string[];
+  activity?: string | number;
+  member?: string;
+  activity_instance_id?: string;
+}
+
+/**
+ * Set the performers of the activity instances of an instance: of all of them, or of the one that
+ * activity_instance_id or activity (with member) names. The list given replaces the one in place.
+ */
+export async function bwSetBpfActivityPerformers(client: BpfClient, args: SetPerformersArgs): Promise<string> {
+  const id = args.instance_id?.trim();
+  if (!id) throw new Error('instance_id is required.');
+  const users = (args.performers ?? []).map((u) => u.trim()).filter(Boolean);
+  const teams = (args.performer_teams ?? []).map((t) => t.trim()).filter(Boolean);
+  if (users.length + teams.length === 0) throw new Error('Nothing was changed: pass performers (users) or performer_teams.');
+  const instance = await readInstance(client, args.environment, id);
+  const all = activityInstances(instance);
+  let targets: Json[];
+  if (args.activity_instance_id?.trim()) {
+    const wanted = args.activity_instance_id.trim().toUpperCase();
+    targets = all.filter((a) => text(ci(a, 'ActivityInstId')).trim().toUpperCase() === wanted);
+    if (targets.length === 0) throw new Error(`Nothing was changed: instance ${id} has no activity instance ${wanted}.`);
+  } else if (args.activity !== undefined && String(args.activity).trim() !== '') {
+    targets = [findActivityInstance(instance, args.activity, args.member)];
+  } else {
+    targets = all;
+  }
+  const ids = targets.map((a) => text(ci(a, 'ActivityInstId')).trim()).filter(Boolean);
+  if (ids.length === 0) throw new Error(`Nothing was changed: instance ${id} has no activity instances.`);
+  await ina(client, args.environment, 'change_assignment', { What: 'ACTY', Data: activityAssignmentData(ids, users, teams) });
+  return reread(client, args.environment, id, `Set the performers of ${ids.length} activity instance(s) of instance ${id}.`);
+}
+
 export interface ActivityActionArgs {
   environment: string;
   activity_instance_id?: string;
@@ -383,7 +483,7 @@ export function findActivityInstance(instance: Json, activity: string | number, 
   const byActivity = all.filter((a) =>
     /^\d+$/.test(wanted)
       ? Number(ci(a, 'ActivityOrdinal')) === Number(wanted)
-      : text(ci(a, 'ActivityName', 'Name')).trim().toLowerCase() === wanted.toLowerCase(),
+      : activityNameOf(a).trim().toLowerCase() === wanted.toLowerCase(),
   );
   const hits = member === undefined ? byActivity : byActivity.filter((a) => memberText(ci(a, 'Member')).trim().toUpperCase() === member.trim().toUpperCase());
   if (hits.length === 1) return hits[0];
