@@ -637,8 +637,17 @@ const listNames = (names: string[]): string =>
  * So when the logon language lacks texts the master language has, the document is read and
  * saved in the master language instead. When each of the two lacks texts the other has, no
  * save keeps them all, and the edit is refused.
+ *
+ * A copy made by the backend has the same limit: it takes over the texts of the session
+ * language only. With `purpose` "copy" the source is read the same way and the messages speak
+ * of the copy.
  */
-export async function readForSave(path: string, accept: string, objectName: string): Promise<SaveRead> {
+export async function readForSave(
+  path: string,
+  accept: string,
+  objectName: string,
+  purpose: 'save' | 'copy' = 'save',
+): Promise<SaveRead> {
   const url = `${path}${path.includes('?') ? '&' : '?'}forceCacheUpdate=true`;
   const reader = createClientFromEnv();
   let result = await reader.get(url, accept);
@@ -653,20 +662,27 @@ export async function readForSave(path: string, accept: string, objectName: stri
     if (diff && diff.missing.length > 0) {
       const logonName = logon ? `the logon language ${logon}` : 'the logon language';
       if (diff.lost.length > 0) {
+        const reason = purpose === 'copy'
+          ? `cannot be copied without losing texts. A copy takes over the texts of one language only and leaves ` +
+            `every element without a text in it empty.`
+          : `cannot be saved without losing texts. A save rewrites the texts of one ` +
+            `language and marks every element without a text in it as empty.`;
         throw new Error(
-          `${objectName.toUpperCase()} cannot be saved without losing texts. A save rewrites the texts of one ` +
-          `language and marks every element without a text in it as empty. ${diff.missing.length} element(s) have ` +
+          `${objectName.toUpperCase()} ${reason} ${diff.missing.length} element(s) have ` +
           `a text in the master language ${master} and none in ${logonName} (${listNames(diff.missing)}); ` +
           `${diff.lost.length} element(s) have a text in ${logonName} and none in ${master} (${listNames(diff.lost)}). ` +
-          `Connect in ${master} and give the second group a description, then repeat the edit.`
+          `Connect in ${master} and give the second group a description, then repeat the ${purpose === 'copy' ? 'copy' : 'edit'}.`
         );
       }
       result = inMaster;
       saveLanguage = master;
-      note =
-        `Saved in ${master}, the master language of ${objectName.toUpperCase()}: ${diff.missing.length} element(s) ` +
-        `have no text in ${logonName} (${listNames(diff.missing)}), and a save in that language would have stored ` +
-        `them as empty. Descriptions set by this call are ${master} texts.`;
+      note = purpose === 'copy'
+        ? `Copied in ${master}, the master language of ${objectName.toUpperCase()}: ${diff.missing.length} element(s) ` +
+          `have no text in ${logonName} (${listNames(diff.missing)}), and a copy in that language would have left ` +
+          `them without a text. The description of the copy is stored in ${master}.`
+        : `Saved in ${master}, the master language of ${objectName.toUpperCase()}: ${diff.missing.length} element(s) ` +
+          `have no text in ${logonName} (${listNames(diff.missing)}), and a save in that language would have stored ` +
+          `them as empty. Descriptions set by this call are ${master} texts.`;
     }
   }
 
@@ -682,11 +698,19 @@ export async function readForSave(path: string, accept: string, objectName: stri
  * BW stores each as "no text"; whether a text in a language other than the two compared by
  * readForSave exists cannot be seen from the document.
  */
-export function emptyTextNote(doc: string, language: string | undefined): string[] {
+export function emptyTextNote(doc: string, language: string | undefined, purpose: 'save' | 'copy' = 'save'): string[] {
   const empty = descriptionSlots(doc).filter((s) => s.own && s.empty && !s.component).map((s) => s.owner);
   if (empty.length === 0) return [];
+  const where = language ? ` in ${language}` : ' in the logon language';
+  if (purpose === 'copy') {
+    return [
+      `${empty.length} element(s) of the source have no text${where} and have none in the copy ` +
+      `(${listNames(empty)}). A text one of them carries in another language was not copied; ` +
+      `set a description to give it one.`,
+    ];
+  }
   return [
-    `${empty.length} element(s) have no text${language ? ` in ${language}` : ' in the logon language'} and are saved ` +
+    `${empty.length} element(s) have no text${where} and are saved ` +
     `as empty (${listNames(empty)}). A text one of them carries in another language is no longer shown; ` +
     `set a description to give it one.`,
   ];

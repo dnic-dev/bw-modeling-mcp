@@ -3052,6 +3052,9 @@ const TOOL_DEFINITIONS = [
         'With copy_from the new query is created as a full copy of an existing query (layout, filter, ' +
         'variables, key figures); the description parameter still applies to the copy, and infoprovider ' +
         'may be omitted (it is derived from the source query). ' +
+        'A copy takes over the texts of one language: when the logon language lacks element texts that the ' +
+        'master language of the source has, the copy runs in the master language (copy_language, text_notes), ' +
+        'and it is refused when each of the two languages lacks texts the other has. ' +
         'Support for transportable packages is not yet available; only package $TMP is supported.',
       inputSchema: {
         type: 'object',

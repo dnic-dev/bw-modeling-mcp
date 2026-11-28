@@ -9,6 +9,7 @@ import {
   bwSeg,
   stripInfoAreaSentinel,
 } from '../bw-client.js';
+import { readForSave, emptyTextNote, type SaveRead } from './query_update.js';
 
 // Fallback version range used when the discovery document does not advertise a
 // query media type. The exact query version depends on the BW backend SP level,
@@ -1476,6 +1477,7 @@ export async function bwCreateQuery(
   // Resolve the InfoProvider. When copying, validate the source and — if no
   // infoprovider was given — derive it from the source query's providerName.
   let iprovUpper: string;
+  let sourceRead: SaveRead | undefined;
   if (copyFromLower) {
     const srcExist = await client.rawGet(
       `/sap/bw/modeling/queryint?action=compexist&compid=${copyFromLower}&type=ELEM`,
@@ -1483,11 +1485,13 @@ export async function bwCreateQuery(
     if (srcExist.headers['compexist'] !== 'true') {
       throw new Error(`Source query '${copyFromUpper}' does not exist (compexist != true).`);
     }
+    // The backend copies the texts of the session language only, so the copy runs in the
+    // language readForSave picks for the source.
+    sourceRead = await readForSave(`/sap/bw/modeling/query/${bwSeg(copyFromLower)}/a`, queryAccept(), copyFromLower, 'copy');
     if (args.infoprovider) {
       iprovUpper = args.infoprovider.toUpperCase();
     } else {
-      const srcGet = await client.get(`/sap/bw/modeling/query/${bwSeg(copyFromLower)}/a`, queryAccept());
-      const mainOpen = srcGet.body.match(/<Qry:mainComponent\b[^>]*>/)?.[0] ?? '';
+      const mainOpen = sourceRead.body.match(/<Qry:mainComponent\b[^>]*>/)?.[0] ?? '';
       const prov = mainOpen.match(/\bproviderName="([^"]+)"/)?.[1];
       if (!prov) {
         throw new Error(
@@ -1560,7 +1564,7 @@ export async function bwCreateQuery(
 
   try {
     // Step 4: Build the create XML (see payloads/query_create.md).
-    const language     = process.env.BW_LANGUAGE ?? 'DE';
+    const language     = sourceRead?.saveLanguage ?? process.env.BW_LANGUAGE ?? 'DE';
     const timestamp    = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     const descEsc      = escapeXml(description);
 
@@ -1595,7 +1599,7 @@ export async function bwCreateQuery(
 </Qry:queryResource>`;
 
     // Step 5: Create POST on a fresh client (session isolation from the lock).
-    const client2 = createClientFromEnv();
+    const client2 = createClientFromEnv(sourceRead?.saveLanguage);
     const csrf2 = await client2.getCsrfToken();
     // Copy adds copyFromObjectName={SOURCE_UPPER} before compuid (payloads/query_copy.md).
     const copyParam = copyFromUpper ? `copyFromObjectName=${copyFromUpper}&` : '';
@@ -1645,6 +1649,10 @@ export async function bwCreateQuery(
       process.stderr.write(`Warning: failed to unlock query/${nameLower} after creation: ${unlockErr}\n`);
     }
 
+    const textNotes = sourceRead
+      ? [...(sourceRead.note ? [sourceRead.note] : []), ...emptyTextNote(sourceRead.body, sourceRead.language, 'copy')]
+      : [];
+
     return JSON.stringify({
       success: true,
       query_name: nameUpper,
@@ -1653,7 +1661,9 @@ export async function bwCreateQuery(
       infoarea,
       elemuid,
       ...(copyFromUpper ? { copied_from: copyFromUpper } : {}),
+      ...(sourceRead?.saveLanguage ? { copy_language: sourceRead.saveLanguage } : {}),
       check_messages: checkMessages,
+      ...(textNotes.length ? { text_notes: textNotes } : {}),
       message: copyFromUpper
         ? `Query '${nameUpper}' created as a copy of '${copyFromUpper}' on InfoProvider '${iprovUpper}' ` +
           `in package $TMP, including the full source content (layout, filter, variables, key figures).`
