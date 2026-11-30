@@ -43,7 +43,7 @@
     "axios": "^1.7.0",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.4",
-    "fast-xml-parser": "^4.3.0"
+    "fast-xml-parser": "^5.12.0"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
