@@ -14,6 +14,8 @@
 
 ### Notes
 
+- **Security policy** — `SECURITY.md` describes how to report a vulnerability privately through the repository's Security tab, which versions receive fixes, and how to run the server safely: stay on the latest release and connect with each person's own BW user or principal propagation, not a shared technical user.
+
 - The default tool surface grows from 21 to 23 tools (`bw_write_bpf`, `bw_run_bpf`), the full one from 137 to 179. The new reads are in `bw_read` (`bpf_template`, `bpf_instance`), `bw_find` and `bw_monitor`. The Business Process Flow tools use the services of the BPC web client for BW/4HANA and are not offered on a classic release.
 
 ## [2.1.1] — 2026-11-26
