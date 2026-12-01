@@ -351,6 +351,8 @@ src/
     │                     # bw_create_query — create empty or as a full copy (copy_from)
     ├── query_update.ts   # bw_update_query_layout, bw_update_query_filter,
     │                     # bw_update_query_key_figures, bw_update_query_settings
+    ├── query_check.ts    # bw_check_query_component — consistency check of a query or reusable
+    │                     # component, and the note about linked copies after a change
     ├── query_characteristic.ts # bw_update_query_characteristic — per-characteristic display and
     │                     # access properties of the rows/columns/free areas
     ├── query_cells.ts    # bw_update_query_cells — reference, formula and help cells of a query
@@ -495,6 +497,8 @@ BPC Business Process Flows use the services of the BPC web client, not `/sap/bw/
 | BW Utils | `/sap/bw/modeling/utils` |
 | Bucket services | `/sap/bw/modeling/bucket` |
 | Query replication | `/sap/bw/modeling/compreplication` |
+| Linked copies of a query component | `GET /sap/bw/modeling/compreplication/repdeps/{name}?isuid=false` |
+| Check of a query component | `GET /sap/bw/modeling/comp/checkrepair/{name}` |
 
 ### Process Chain Authoring Endpoints (BW4 Cockpit API)
 

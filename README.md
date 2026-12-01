@@ -66,131 +66,58 @@ Three blog posts about this project (all available in German and English):
 
 ---
 
-## 🆕 What's New — v2.1.1 · Fixes for Query Texts and Reference Characteristics
+## 🆕 What's New — v2.2.0 · BPC Business Process Flows
 
-A maintenance release on top of v2.1.0, whose highlights follow below. No tool was added
-and nothing changes in the configuration.
+The server reaches into embedded BPC for the first time: the process templates of a
+Business Process Flow and the instances running on them. Queries gain a consistency
+check and their planning settings. Nothing changes in the configuration, and no existing
+tool changes its behaviour.
 
-- **Query edits keep element texts** — editing a query, a reusable structure, a calculated
-  or restricted key figure or a variable in a logon language that lacks some of its texts
-  no longer marks those elements as having no text. The object is then read and saved in
-  its master language, and the result says so (#56)
-- **Reference characteristics** — `bw_create_infoobject` with `referenced_infoobject`
-  creates the characteristic as a reference; before, it was created on its own (#58)
-- **CompositeProviders** — descriptions of fields without an InfoObject are kept, navigation
-  attributes work over SAP HANA view inputs and on fields with a unique name, and a mapping
-  with an unknown key is refused
-- **Why a load failed, on SAP BW 7.5** — the load history of an InfoPackage and a red
-  process chain run show the error messages of each red InfoPackage request and the file
-  it read (#54)
+### 🧭 Business Process Flows
 
-Details: [CHANGELOG.md](CHANGELOG.md).
+- **Read a template in full** — activities with driving dimension and members, the
+  workspace of each activity, and what every action opens: workbook, query or web
+  application, with the variables it prefills from the context. An action that passes no
+  context is listed as a warning
+- **Change templates** — the new tool `bw_write_bpf` creates and copies templates, creates
+  a new version, validates and activates, and maintains activities and their actions. For a
+  workbook or query action it reads the variables itself and builds the assignment. A
+  released template is only changed through a new version
+- **Run process instances** — the new tool `bw_run_bpf` creates an instance, assigns
+  performers and reviewers, starts, suspends, resets, finalizes and archives it, and
+  completes, reopens, approves and rejects its activities. Every action is checked against
+  the status first and read back afterwards
+- **Monitor** — process monitor, the instances of a template, the to-do list of the calling
+  user and the activities that can be reopened
 
-## What's New — v2.1.0 · Security Hardening and Deeper Modeling
+The Business Process Flow tools use the services of the BPC web client for BW/4HANA and
+are not offered on SAP BW 7.5.
 
-Two directions again: the server checks more before it acts — the certificate of the BW
-system, every tool call, every request it sends — and the modeling tools reach further
-into CompositeProviders and transformations.
+### Queries
 
-### Before you update
-
-Most installations need no change. Two points can stop a setup that worked before:
-
-- **The certificate of the BW system is verified.** A system whose certificate comes from an
-  in-house certificate authority needs `NODE_EXTRA_CA_CERTS` pointing at a PEM file with that
-  authority; a system with a self-signed certificate needs `BW_TLS_VERIFY=off`. Without it
-  the connection is refused, and the error names the reason
-- **On the hosted server every user signs in again once.** A refresh token issued before the
-  update is refused
-
-### 🔒 Security
-
-- **Verified connection to BW** — HTTPS connections check the server certificate, and every
-  request is checked before it is sent: it stays on the BW system and on the path it was
-  built for, whatever an object name contains
-- **Tool calls are validated** — every call is checked against the published schema before
-  its handler runs. A call that does not match is answered with the parameters at fault,
-  and nothing reaches BW
-- **Hardened hosted server** — the endpoint answers only under its own addresses and checks
-  where a browser request comes from, refresh tokens belong to the client they were issued
-  to, requests are limited per user, and errors leave out the backend address
-- **Registration limited to known clients, if you want it** — with
-  `BW_OAUTH_REDIRECT_STRICT=on` only the callbacks of known MCP clients and the ones you
-  name are accepted. Without it an MCP client of any vendor registers as before, and the
-  approval page shows the user where the sign-in returns to
-- **Works behind an MCP gateway** — a confidential client may authenticate with
-  `client_secret_basic`, and the limits of the OAuth endpoints are configurable, since a
-  gateway puts every user behind one address
-
-Details and every setting: [CHANGELOG.md](CHANGELOG.md) and
-[docs/CLOUD-FOUNDRY.md](docs/CLOUD-FOUNDRY.md).
-
-### BW/4HANA
-
-**🧩 CompositeProviders, beyond one union or join**
-
-- **Several view nodes** — a CompositeProvider can be built as a tree: a join inside a
-  union, a projection or an aggregation above an input or on top (`insert_node`,
-  `remove_node`). Every other action works on the node named in `node`
-- **Temporal joins** — inputs are joined for the time their records are valid, with the
-  validity of a time-dependent characteristic or a validity interval of an aDSO
-  (`update_temporal_join`)
-- **SAP HANA views as inputs** — a calculation, analytic or attribute view is added as
-  `<package>::<view>`, and its mandatory input parameters become parameters of the
-  CompositeProvider
-- **Replace an input** — another provider takes the place of one input, and mappings,
-  constants and join keys follow where the new provider has the fields (`replace_input`)
-- **Join operators and node filters** — a join key pair can be compared with an operator
-  other than equality, and a view node takes an SQL filter (`update_filter`)
-- Fields can be renamed and described, and the currency or unit of a key figure comes
-  along when it is mapped
-
-**🔀 Transformations, the settings around the rules**
-
-- **Rule groups** — new `bw_update_transformation_rule_group` adds, renames and removes
-  rule groups, and `bw_update_transformation` changes the rule of a field in one group
-- **Settings** — new `bw_update_transformation_settings` sets the switches of a
-  transformation, per target field the conversion exit and the master data check, the
-  grouping of the extraction, and the currency and unit handling
-- **Lookups with a key date** — a lookup into time-dependent attributes reads by the date
-  of the load, a fixed date or a date from a source field, and a lookup into a DataStore
-  object says what happens when nothing is found
-- **Conversion behind a formula or a routine** — a currency or unit conversion no longer
-  needs a direct assignment
-- The record mode rule of an ODP delta can be read and written, and the START routine takes
-  its field list
-
-**⛓️ DTPs and process chains**
-
-- **A DTP through any number of transformations** — `bw_create_dtp` takes `trfn_names`, the
-  whole path from source to target, and names the object where a path breaks before
-  anything is created (#53)
-- **A decision inserted into an existing chain** — new `bw_add_process_chain_decision` adds
-  the step in place and leaves every other step as it is
-
-### On every release (BW/4HANA and BW 7.5)
-
-- **aDSO structure** — `update_structure` takes secondary indexes, hash partitioning,
-  criteria, field groups and changes to plain fields. A renamed field keeps its data on
-  BW/4HANA, where the tool writes the rule that carries it over
-- **InfoSources** — `bw_update_infosource` changes fields, the key, the field order and the
-  two switches of an InfoSource instead of only adding and removing fields
+- **Consistency check** — `bw_read` with type `query_check` runs the check of the modeling
+  tools on a query or a reusable component: elements that are referenced but not stored,
+  inconsistent entries, and whether the component is linked with copies on other providers
+- **Planning switches and variable order** — `bw_update_query_settings` sets input mode, new
+  lines and disaggregation, and the order of the variables on the variable screen
+- **Create in a package** — `bw_create_query` takes a package and a transport request
 
 ### Also in this release
 
-- **InfoObjects** — the settings of a key figure (aggregation, exception aggregation, data
-  type, decimals) and the general settings of a characteristic (data type, length,
-  compounding, conversion routine, display) can be changed, a characteristic can be made
-  usable as an InfoProvider, and unit and XXL InfoObjects can be created
-- Fixed: a process chain and a decision variant are created in the package that was asked
-  for instead of as local objects; replacing the tree of a hierarchy no longer ends in a
-  server error, and numeric node names are stored in their internal form; a conversion the
-  server does not keep is no longer reported as set; `bw_get_infosource` reports the real
-  object status; a DTP from a DataSource with a 30-character name passes the path check
+- **Namespaces** — objects with a namespaced name (`/NS/OBJECT_NAME`) work as inputs of a
+  CompositeProvider, as process chains, as attributes and compounding parents of an
+  InfoObject, and under aggregation levels and planning objects
+- **Hosted server** — with `BW_OAUTH_SIGNING_SECRET` set, client registrations and refresh
+  tokens survive a recreated XSUAA binding
+- **Security policy** — `SECURITY.md` says how to report a vulnerability and which versions
+  receive fixes
+- **Tool surface** — 23 focused tools instead of 21, 180 operations instead of 137
+
+Details: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-**Earlier releases** — the "What's New" notes for v2.0.0 and older are archived in [WHATS_NEW.md](WHATS_NEW.md); the full structured history is in [CHANGELOG.md](CHANGELOG.md).
+**Earlier releases** — the "What's New" notes for v2.1.1 and older are archived in [WHATS_NEW.md](WHATS_NEW.md); the full structured history is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
