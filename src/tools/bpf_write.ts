@@ -106,6 +106,15 @@ async function openDraft(client: BpfClient, target: TemplateTarget): Promise<Dra
     notes.push('Took the draft into editing.');
   }
   const template = await readTemplate(client, target.environment, target.template_id, draft.version);
+  // The service takes an activity without an id for a new one, and deletes the stored activity
+  // and its workspaces in the same save.
+  const withoutId = sortedActivities(template).filter((a) => !text(a.ActivityId).trim());
+  if (withoutId.length > 0) {
+    throw new Error(
+      `Nothing was changed: the read of ${key} version ${draft.version} returned ${withoutId.length} activity(ies) without an id ` +
+        `(${withoutId.map((a) => `"${text(a.ActivityName)}"`).join(', ')}). Saving them would recreate them and delete their workspaces.`,
+    );
+  }
   return { template, version: draft, notes };
 }
 
@@ -125,6 +134,13 @@ async function answer(client: BpfClient, target: TemplateTarget, headline: strin
 }
 
 const cleanList = (list?: string[]): string[] => (list ?? []).map((v) => v.trim()).filter(Boolean);
+
+/** A template id longer than the key field is cut off by the service without a message. */
+export function checkNewTemplateId(templateId: string): void {
+  const id = upper((templateId.split('//').pop() ?? '').trim());
+  if (!id) throw new Error('template_id is required.');
+  if (id.length > 20) throw new Error(`Nothing was created: template id ${id} has ${id.length} characters, and the service keeps 20 and drops the rest without a message.`);
+}
 
 function people(owners?: string[], teams?: string[]): Json[] {
   return [
@@ -152,6 +168,7 @@ export async function bwCreateBpfTemplate(client: BpfClient, args: CreateTemplat
   const owners = people(args.owners, args.owner_teams);
   if (dims.length === 0) throw new Error('identity_dimensions is required: at least one InfoObject.');
   if (owners.length === 0) throw new Error('owners is required: at least one process owner (owners or owner_teams).');
+  checkNewTemplateId(args.template_id);
   await ina(client, args.environment, 'CREATE', {
     Data: reduceTemplate({
       Activities: [],
@@ -173,6 +190,7 @@ export async function bwCopyBpfTemplate(
 ): Promise<string> {
   const key = templateKey(args.environment, args.template_id);
   const source = (args.source_template_id.split('//').pop() ?? '').trim().toUpperCase();
+  checkNewTemplateId(args.template_id);
   await ina(client, args.environment, 'CREATE', {
     Description: args.description,
     Id: key,
@@ -219,7 +237,8 @@ export async function bwDeleteBpfTemplateDraft(client: BpfClient, args: Template
   }
   await ina(client, args.environment, 'UPDATE', { Id: key, SubAction: 'DELETE_VERSION' });
   const after = await listVersions(client, args.environment, args.template_id);
-  return `Deleted the draft (version ${draft.version}) of template ${key}. Versions now: ${describeVersions(after)}.`;
+  if (after.length === 0) return `Deleted the draft (version ${draft.version}) of template ${key}. It was the only version, so the template no longer exists.`;
+  return `Deleted the draft (version ${draft.version}) of template ${key} with its workspaces. Versions now: ${describeVersions(after)}.`;
 }
 
 function checkResult(data: unknown): { success: boolean; messages: string[] } {
@@ -254,6 +273,9 @@ export async function bwActivateBpfTemplate(client: BpfClient, args: TemplateTar
   const before = await listVersions(client, args.environment, args.template_id);
   if (before.length === 0) throw new Error(`Template ${key} was not found.`);
   if (!draftVersion(before)) throw new Error(`Template ${key} has no draft to activate. Versions: ${describeVersions(before)}.`);
+  // ACTIVATE saves and activates the object header even when its own check fails, so the check runs first.
+  const checked = checkResult((await ina(client, args.environment, 'VALIDATE_BPF_TEMPLATE', { Id: key })).data);
+  if (!checked.success) throw new Error(`Template ${key} was not activated, the validation failed: ${checked.messages.join('; ') || 'no message'}.`);
   const { data } = await ina(client, args.environment, 'UPDATE', { Id: key, SubAction: 'ACTIVATE' });
   const result = checkResult(data);
   if (!result.success) throw new Error(`Template ${key} was not activated: ${result.messages.join('; ') || 'the check failed without a message'}.`);
@@ -349,14 +371,32 @@ export function findActivity(activities: Json[], ref: string | number): Json {
   );
 }
 
-/** The activities numbered in the order given, from the lowest ordinal in use (1 when none is). */
+/** The activities numbered 1..n in the order given: validation refuses any other numbering as out of order. */
 export function renumberActivities(activities: Json[]): Json[] {
-  const used = activities.map(ordinalOf).filter((n) => n > 0);
-  const base = used.length > 0 ? Math.min(...used) : 1;
   activities.forEach((a, i) => {
-    a.ActivityOrdinal = formatOrdinal(base + i);
+    a.ActivityOrdinal = formatOrdinal(i + 1);
   });
   return activities;
+}
+
+/**
+ * Why OpenCriteria "M" (opens when the matching member of the preceding activity is completed)
+ * cannot hold for an activity placed after `previous`, or undefined when it can or cannot be told.
+ */
+export function matchedCriteriaProblem(previous: Json | undefined, dimension: string, members: string[]): string | undefined {
+  if (!previous) return undefined;
+  const name = text(previous.ActivityName);
+  const previousDimension = drivingDimensions(previous)[0] ?? '';
+  if (upper(previousDimension) !== upper(dimension)) {
+    return `the preceding activity "${name}" has the driving dimension ${previousDimension || '(none)'}, not ${upper(dimension)}`;
+  }
+  const first = (Array.isArray(previous.DriverDims) ? (previous.DriverDims as Json[]) : [])[0] ?? {};
+  const sets = Array.isArray(first.HierarchyMemberSets) ? (first.HierarchyMemberSets as Json[]) : [];
+  const attributeSets = Array.isArray(first.AttributeMemberSets) ? first.AttributeMemberSets.length : 0;
+  if (attributeSets > 0 || sets.some((s) => (text(s.Formula) || 'F') !== 'F' || text(s.HierName))) return undefined;
+  const known = new Set(sets.map((s) => text(s.Member?.MemberName).trim().toUpperCase()));
+  const missing = members.filter((m) => !known.has(m.trim().toUpperCase()));
+  return missing.length > 0 ? `the preceding activity "${name}" has no member ${missing.join(', ')}` : undefined;
 }
 
 function insertAt<T>(list: T[], item: T, position: number | undefined): T[] {
@@ -378,6 +418,7 @@ export interface AddActivityArgs extends TemplateTarget {
   driving_dimension: string;
   members: string[];
   allow_reopen?: boolean;
+  require_review?: boolean;
   open_criteria?: string;
   pattern_template_id?: string;
   pattern_activity?: string | number;
@@ -425,8 +466,23 @@ export async function bwAddBpfActivity(client: BpfClient, args: AddActivityArgs)
     dims,
   );
 
+  const draftActivity: Json = {};
+  const placed = insertAt(activities, draftActivity, args.position);
+  let openCriteria = args.open_criteria ?? (text(patternActivity.OpenCriteria) || 'M');
+  const criteriaNotes: string[] = [];
+  if (openCriteria === 'M') {
+    const problem = matchedCriteriaProblem(placed[placed.indexOf(draftActivity) - 1], dimension, members);
+    if (problem && args.open_criteria !== undefined) {
+      throw new Error(`Nothing was added: open_criteria "M" opens an activity member by member after the preceding activity, and ${problem}. Use "A" (opens when all preceding activities are completed).`);
+    }
+    if (problem) {
+      openCriteria = 'A';
+      criteriaNotes.push(`OpenCriteria was set to A (opens when all preceding activities are completed): M is not possible here, because ${problem}.`);
+    }
+  }
+
   const resourceId = await createWorkspace(client, args.environment, built.resource);
-  const activity: Json = {
+  const activity: Json = Object.assign(draftActivity, {
     ActivityInstruction: args.instruction ?? '',
     ActivityMaps: [],
     ActivityName: name,
@@ -434,12 +490,12 @@ export async function bwAddBpfActivity(client: BpfClient, args: AddActivityArgs)
     ActivityRoles: [{ HumanRole: 'O', ResourceId: resourceId }],
     AllowReopen: args.allow_reopen === true,
     DriverDims: [buildDriverDim(dimension, members)],
-    OpenCriteria: args.open_criteria ?? (text(patternActivity.OpenCriteria) || 'M'),
+    OpenCriteria: openCriteria,
     OwnerDeadlineActionD: '',
-    RequireReview: false,
+    RequireReview: args.require_review === true,
     ReviewerDeadlineActionD: '',
-  };
-  draft.template.Activities = renumberActivities(insertAt(activities, activity, args.position));
+  });
+  draft.template.Activities = renumberActivities(placed);
   try {
     await saveDraft(client, args, draft.template);
   } catch (error) {
@@ -450,6 +506,7 @@ export async function bwAddBpfActivity(client: BpfClient, args: AddActivityArgs)
   return answer(client, args, `Added activity "${name}" to template ${key} with workspace ${resourceId}, built after the workspace of "${text(patternActivity.ActivityName)}".`, [
     ...draft.notes,
     ...built.notes,
+    ...criteriaNotes,
   ]);
 }
 
@@ -460,6 +517,7 @@ export interface UpdateActivityArgs extends TemplateTarget {
   driving_dimension?: string;
   members?: string[];
   allow_reopen?: boolean;
+  require_review?: boolean;
   open_criteria?: string;
 }
 
@@ -480,6 +538,10 @@ export async function bwUpdateBpfActivity(client: BpfClient, args: UpdateActivit
     activity.AllowReopen = args.allow_reopen;
     changed.push('AllowReopen');
   }
+  if (args.require_review !== undefined) {
+    activity.RequireReview = args.require_review;
+    changed.push('RequireReview');
+  }
   if (args.open_criteria !== undefined) {
     activity.OpenCriteria = args.open_criteria;
     changed.push('OpenCriteria');
@@ -493,11 +555,18 @@ export async function bwUpdateBpfActivity(client: BpfClient, args: UpdateActivit
     if (members.length === 0) throw new Error('members is required with a new driving dimension, and must not be empty: the values of the driving dimension in internal format.');
     if (!newDimension) throw new Error('The activity has no driving dimension; pass driving_dimension with members.');
     const current = Array.isArray(activity.DriverDims) ? (activity.DriverDims as Json[]) : [];
+    const replaced = current.flatMap((d) => [
+      ...(Array.isArray(d.HierarchyMemberSets) ? (d.HierarchyMemberSets as Json[]) : []).filter((s) => (text(s.Formula) || 'F') !== 'F' || text(s.HierName)),
+      ...(Array.isArray(d.AttributeMemberSets) && dimensionChanges ? (d.AttributeMemberSets as Json[]) : []),
+    ]);
+    if (replaced.length > 0) {
+      draft.notes.push(`The activity selected its members through ${replaced.length} hierarchy or attribute selection(s); these were replaced by the single values given.`);
+    }
     const fresh = buildDriverDim(newDimension, members);
     activity.DriverDims = dimensionChanges || current.length === 0 ? [fresh] : [{ ...current[0], HierarchyMemberSets: fresh.HierarchyMemberSets }, ...current.slice(1)];
     changed.push(dimensionChanges ? 'driving dimension and members' : 'members');
   }
-  if (changed.length === 0) throw new Error('Nothing to change: pass new_name, instruction, driving_dimension, members, allow_reopen or open_criteria.');
+  if (changed.length === 0) throw new Error('Nothing to change: pass new_name, instruction, driving_dimension, members, allow_reopen, require_review or open_criteria.');
 
   if (dimensionChanges && newDimension) {
     // The context bar of the workspaces shows the driving dimension, so it follows the change.
@@ -525,7 +594,7 @@ export async function bwRemoveBpfActivity(client: BpfClient, args: TemplateTarge
   await saveDraft(client, args, draft.template);
   return answer(client, args, `Removed activity "${text(activity.ActivityName)}".`, [
     ...draft.notes,
-    ...(workspaces.length ? [`Its workspace(s) ${workspaces.join(', ')} were not deleted; no activity refers to them any more.`] : []),
+    ...(workspaces.length ? [`The service deletes the workspace(s) of a removed activity with it: ${workspaces.join(', ')}, with their actions.`] : []),
   ]);
 }
 

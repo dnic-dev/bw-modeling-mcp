@@ -31,6 +31,7 @@ import {
 } from './query_update.js';
 import type { RkfRestriction, RkfRestrictionValue, RkfOperator } from './rkf_create.js';
 import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral } from './variable.js';
+import { linkedComponentsNote } from './query_check.js';
 
 /**
  * Write paths for the reusable query components CKF, RKF and Structure (all TLOGO
@@ -174,6 +175,7 @@ async function withElementDocument(
     const messages = parseCheckResult(putResponse.body, `${resource.toUpperCase()} update`);
     if (read.note) messages.push(read.note);
     messages.push(...emptyTextNote(mutated, read.language));
+    messages.push(...(await linkedComponentsNote(client, componentName)));
     await client.get(`${path}?forceCacheUpdate=true`, accept);
     return { messages, document: mutated };
   } finally {

@@ -48,6 +48,7 @@ import {
   type HierarchyNodeInput,
 } from './tools/hierarchy.js';
 import { bwGetQuery, bwCreateQuery } from './tools/query.js';
+import { bwCheckQueryComponent } from './tools/query_check.js';
 import { bwCreateVariable, CreateVariableArgs, type FormulaDimension } from './tools/variable.js';
 import { bwUpdateQueryLayout, bwUpdateQueryFilter, bwUpdateQueryKeyFigures, bwUpdateQuerySettings, EXCEPTION_AGGREGATION_TYPES, LayoutOperation, FilterOperation, KeyFigureOperation, UpdateQuerySettingsArgs } from './tools/query_update.js';
 import { bwUpdateQueryCharacteristic, UpdateQueryCharacteristicArgs } from './tools/query_characteristic.js';
@@ -496,18 +497,18 @@ const BPF_ACTION_TARGET = {
   },
 };
 const BPF_INSTANCE_VERBS = {
-  start: 'Start a BPF process instance: it becomes active and its first activities open.',
-  suspend: 'Suspend an active BPF process instance.',
-  resume: 'Resume a suspended BPF process instance.',
-  reset: 'Reset a BPF process instance to its initial state.',
-  finalize: 'Finalize a BPF process instance.',
-  archive: 'Archive a BPF process instance.',
+  start: 'Start a BPF process instance that was never started: it becomes active and its first activities open. A suspended instance that ran before is refused, because start would reopen its first activities; resume continues it.',
+  suspend: 'Suspend a BPF process instance that is active or waits to be finalized.',
+  resume: 'Resume a suspended BPF process instance. An instance that was never started is refused; start opens its first activities.',
+  reset: 'Reset a running BPF process instance to its initial state: the first activities open again, the others are pending.',
+  finalize: 'Finalize a BPF process instance whose activities are all completed.',
+  archive: 'Archive a BPF process instance that is not active: it is moved to the archive and removed from the runtime tables, and the service cannot bring it back.',
 };
 const BPF_ACTIVITY_VERBS = {
-  complete: 'Complete an activity instance of a BPF process instance. The calling user must be its performer; owning the process is not enough.',
-  reopen: 'Reopen a completed activity instance of a BPF process instance. The calling user must be its performer.',
-  approve: 'Approve an activity instance of a BPF process instance as its reviewer.',
-  reject: 'Reject an activity instance of a BPF process instance as its reviewer.',
+  complete: 'Complete an activity instance of a BPF process instance. The calling user must be its performer; owning the process is not enough. An activity that requires a review is submitted to the reviewer instead.',
+  reopen: 'Reopen a completed activity instance of a BPF process instance. The calling user must be its performer or an owner of the instance, and the activity must allow reopening.',
+  approve: 'Approve a submitted activity instance of a BPF process instance. The calling user must be its reviewer.',
+  reject: 'Reject a submitted activity instance of a BPF process instance. The calling user must be its reviewer.',
 };
 
 const TOOL_DEFINITIONS = [
@@ -3047,15 +3048,14 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_create_query',
       description:
-        'Create a new BW Query (TLOGO ELEM) on an InfoProvider in package $TMP. ' +
+        'Create a new BW Query (TLOGO ELEM) on an InfoProvider, in package $TMP unless package names another. ' +
         'Without copy_from the query is created empty and consistent (no rows, columns, or key figures yet). ' +
         'With copy_from the new query is created as a full copy of an existing query (layout, filter, ' +
         'variables, key figures); the description parameter still applies to the copy, and infoprovider ' +
         'may be omitted (it is derived from the source query). ' +
         'A copy takes over the texts of one language: when the logon language lacks element texts that the ' +
         'master language of the source has, the copy runs in the master language (copy_language, text_notes), ' +
-        'and it is refused when each of the two languages lacks texts the other has. ' +
-        'Support for transportable packages is not yet available; only package $TMP is supported.',
+        'and it is refused when each of the two languages lacks texts the other has.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -3078,6 +3078,14 @@ const TOOL_DEFINITIONS = [
             description:
               'Technical name of an existing query to copy (e.g. "QUERY_NAME"). The new query is created ' +
               'as a full copy of its content.',
+          },
+          package: {
+            type: 'string',
+            description: 'Package the query is created in (e.g. "ZPACKAGE"). Defaults to $TMP.',
+          },
+          transport: {
+            type: 'string',
+            description: 'Transport request number (e.g. DEVK900123). Required for a transportable package.',
           },
         },
         required: ['query_name'],
@@ -3807,7 +3815,8 @@ const TOOL_DEFINITIONS = [
           result_position_left: { type: 'boolean', description: 'Place the result column on the left.' },
           sign_presentation: {
             type: 'string',
-            description: 'Sign presentation (e.g. "inFrontOf", "after").',
+            enum: ['inFrontOf', 'behind', 'inBrackets'],
+            description: 'Where the minus sign of a negative value is shown: in front of the number, behind it, or the number in brackets.',
           },
           suppress_repeated_key_values: { type: 'boolean', description: 'Suppress repeated key values.' },
           show_scaling_factor: { type: 'boolean', description: 'Show the scaling factor.' },
@@ -3818,7 +3827,11 @@ const TOOL_DEFINITIONS = [
               'Release the query as an InfoProvider. Required before the query can be the template of an Open Hub ' +
               'Destination or the source of a transformation.',
           },
-          zero_presentation_kind: { type: 'string', description: 'Zero presentation kind (e.g. "withCurrency").' },
+          zero_presentation_kind: {
+            type: 'string',
+            enum: ['withCurrency', 'withoutCurrency', 'asSpace', 'custom'],
+            description: 'How a zero is shown: with or without its currency or unit, as an empty cell, or as the text in zero_presentation_custom_value.',
+          },
           zero_presentation_custom_value: { type: 'string', description: 'Custom value shown for zeros.' },
           hierarchy_display_rows: {
             type: 'object',
@@ -3844,6 +3857,16 @@ const TOOL_DEFINITIONS = [
               master_data: { type: 'boolean', description: 'Show master data document links.' },
               meta_data: { type: 'boolean', description: 'Show metadata document links.' },
             },
+          },
+          planning_input_mode: { type: 'boolean', description: 'Open the query in change mode, so that input-ready cells accept values right away. Only for a query on a provider that supports planning.' },
+          planning_new_lines: { type: 'boolean', description: 'Offer new lines on every level of the drilldown.' },
+          planning_read_posted: { type: 'boolean', description: 'Always disaggregate to all valid combinations.' },
+          variable_order: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Order of the variables on the variable screen, as technical names (e.g. ["VARIABLE_A", "VARIABLE_B"]). ' +
+              'Variables that are not named follow in their current order.',
           },
         },
         required: ['query_name'],
@@ -5571,6 +5594,35 @@ const TOOL_DEFINITIONS = [
           },
         },
         required: ['query_name'],
+      },
+    },
+    {
+      name: 'bw_check_query_component',
+      description:
+        'Check the stored definition of a query component for inconsistencies: a query, a reusable structure, a filter, a restricted or ' +
+        'calculated key figure, or a variable. Read-only. Returns the reusable components it uses, the size of its definition, elements that ' +
+        'are referenced but not stored, inconsistent entries (orphaned cross references, formula steps without an operand) with whether they ' +
+        'can be repaired automatically, the messages of the check, and whether the component is linked with copies on other InfoProviders. ' +
+        'Use it when a query does not open, save or activate, and before changing a component that may have linked copies.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          component_name: {
+            type: 'string',
+            description: 'Technical name of the query component (e.g. "QUERY_NAME").',
+          },
+          version: {
+            type: 'string',
+            enum: ['M', 'A', 'B'],
+            description: 'Object version to check: M (default, the current definition), A (active) or B (the backup version, where one exists).',
+          },
+          format: {
+            type: 'string',
+            enum: ['text', 'raw'],
+            description: '"text" (default) for the summary, "raw" for the XML of the service.',
+          },
+        },
+        required: ['component_name'],
       },
     },
     {
@@ -7675,6 +7727,7 @@ const TOOL_DEFINITIONS = [
           driving_dimension: { type: 'string', description: 'InfoObject that drives the activity: one activity instance per member (e.g. "INFOOBJECT_NAME").' },
           members: { type: 'array', items: { type: 'string' }, description: 'Members of the driving dimension the activity runs for, in internal format.' },
           allow_reopen: { type: 'boolean', description: 'Whether the activity may be reopened (default false).' },
+          require_review: { type: 'boolean', description: 'Whether a reviewer approves or rejects the activity after the performer submits it (default false). The reviewers are named per instance.' },
           open_criteria: { type: 'string', description: 'OpenCriteria as stored: "M" opens the activity when the context matches, any other value for all. Default: as the pattern activity.' },
           pattern_template_id: { type: 'string', description: 'Template whose activity serves as the pattern for the workspace. Default: this template.' },
           pattern_activity: { type: ['string', 'number'], description: 'Activity whose workspace serves as the pattern, by name or ordinal. Default: one with the same driving dimension, else the first.' },
@@ -7698,6 +7751,7 @@ const TOOL_DEFINITIONS = [
           driving_dimension: { type: 'string', description: 'New driving dimension; members must be passed with it.' },
           members: { type: 'array', items: { type: 'string' }, description: 'The complete new list of members of the driving dimension, in internal format.' },
           allow_reopen: { type: 'boolean', description: 'Whether the activity may be reopened.' },
+          require_review: { type: 'boolean', description: 'Whether a reviewer approves or rejects the activity after the performer submits it. The reviewers are named per instance.' },
           open_criteria: { type: 'string', description: 'OpenCriteria as stored: "M" for a matching context, any other value for all.' },
           auto_new_version: BPF_AUTO_VERSION,
         },
@@ -7850,7 +7904,7 @@ const TOOL_DEFINITIONS = [
       name: 'bw_create_bpf_instance',
       description:
         'Create a process instance of a BPF template: one context value per identity dimension, in internal format, and the owners. ' +
-        'Uses the released version of the template unless another is named, refuses when a context value is missing, assigns performers to the activity instances when given, and starts the instance when asked to.',
+        'Uses the released version of the template, refuses when a context value is missing, assigns performers and reviewers to the activity instances when given, and starts the instance when asked to.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -7869,10 +7923,12 @@ const TOOL_DEFINITIONS = [
             },
           },
           owners: { type: 'array', items: { type: 'string' }, description: 'Users who own the instance (e.g. ["USERNAME"]).' },
-          template_version: { type: 'string', description: 'Template version to create the instance on. Default: the released version.' },
+          template_version: { type: 'string', description: 'Expected template version. An instance is created on the released version only; another version is refused.' },
           start: { type: 'boolean', description: 'Start the instance right after creating it (default false).' },
           performers: { type: 'array', items: { type: 'string' }, description: "Users who perform the activities; assigned to every activity instance right after creating. Without performers the activities are in nobody's to-do list." },
           performer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who perform the activities, assigned the same way.' },
+          reviewers: { type: 'array', items: { type: 'string' }, description: 'Users who review the activities, assigned the same way. Needed when an activity requires a review.' },
+          reviewer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who review the activities, assigned the same way.' },
         },
         required: ['environment', 'template_id', 'context', 'owners'],
       },
@@ -7888,20 +7944,20 @@ const TOOL_DEFINITIONS = [
     })),
     {
       name: 'bw_delete_bpf_instance',
-      description: 'Delete a BPF process instance. An instance is deleted while suspended: an active one is refused unless suspend_first asks to suspend it in the same call.',
+      description: 'Delete a BPF process instance. An instance is deleted while suspended: a running one is refused unless suspend_first asks to suspend it in the same call. A finalized instance cannot be deleted, only archived.',
       inputSchema: {
         type: 'object',
         properties: {
           environment: BPF_ENVIRONMENT,
           instance_id: BPF_INSTANCE,
-          suspend_first: { type: 'boolean', description: 'Suspend an active instance before deleting it (default false).' },
+          suspend_first: { type: 'boolean', description: 'Suspend an instance that is active or waits to be finalized before deleting it (default false).' },
         },
         required: ['environment', 'instance_id'],
       },
     },
     {
       name: 'bw_change_bpf_instance_owner',
-      description: 'Change the owner of a BPF process instance.',
+      description: 'Change the owner of a BPF process instance. The users given replace the owners in place; a team cannot own an instance.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -7915,8 +7971,9 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_set_bpf_activity_performers',
       description:
-        'Set the performers of the activity instances of a BPF process instance: of all of them, or of the one that activity (with member) or activity_instance_id names. ' +
-        "The users and teams given replace the performers in place. An activity instance without a performer is in nobody's to-do list and cannot be completed.",
+        'Set the performers and reviewers of the activity instances of a BPF process instance: of all of them, or of the one that activity (with member) or activity_instance_id names. ' +
+        'The users and teams given for a role replace the people in that role; a role that is not given keeps them. ' +
+        "An activity instance without a performer is in nobody's to-do list and cannot be completed, and one that requires a review needs a reviewer.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -7924,6 +7981,8 @@ const TOOL_DEFINITIONS = [
           instance_id: BPF_INSTANCE,
           performers: { type: 'array', items: { type: 'string' }, description: 'Users who perform the activity from now on (e.g. ["USERNAME"]).' },
           performer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who perform the activity from now on.' },
+          reviewers: { type: 'array', items: { type: 'string' }, description: 'Users who review the activity from now on.' },
+          reviewer_teams: { type: 'array', items: { type: 'string' }, description: 'Teams who review the activity from now on.' },
           activity: { type: ['string', 'number'], description: 'Only this activity, by name or ordinal. Default: every activity instance.' },
           member: { type: 'string', description: 'Value of the driving dimension, where the activity has an instance per value.' },
           activity_instance_id: { type: 'string', description: 'Only this activity instance, by id.' },
@@ -7939,7 +7998,7 @@ const TOOL_DEFINITIONS = [
         properties: {
           environment: BPF_ENVIRONMENT,
           activity_instance_id: { type: 'string', description: 'Id of the activity instance. Or pass instance_id with activity and member.' },
-          instance_id: { type: 'string', description: 'Process instance; with it the instance is read back after the change.' },
+          instance_id: { type: 'string', description: 'Process instance; with it the new status is read back and checked. Without it the change is not confirmed.' },
           activity: { type: ['string', 'number'], description: 'Activity by name or ordinal, together with instance_id.' },
           member: { type: 'string', description: 'Value of the driving dimension, where the activity has an instance per value.' },
         },
@@ -8734,6 +8793,8 @@ async function handleToolCall(
           infoprovider: args?.infoprovider as string | undefined,
           description: args?.description as string | undefined,
           copy_from: args?.copy_from as string | undefined,
+          package: args?.package as string | undefined,
+          transport: args?.transport as string | undefined,
         });
         break;
 
@@ -9241,6 +9302,10 @@ async function handleToolCall(
           client,
           args?.query_name as string
         );
+        break;
+
+      case 'bw_check_query_component':
+        text = await bwCheckQueryComponent(client, args as unknown as Parameters<typeof bwCheckQueryComponent>[1]);
         break;
 
       case 'bw_set_query_roles':

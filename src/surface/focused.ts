@@ -101,6 +101,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
       read('push_schema', 'bw_get_push_schema', 'adso_name'),
       read('afo_workbook', 'bw_get_afo_workbook', 'name'),
       read('query_roles', 'bw_get_query_roles', 'query_name'),
+      read('query_check', 'bw_check_query_component', 'component_name'),
       read('bpf_template', 'bw_get_bpf_template', 'template_id'),
       read('bpf_instance', 'bw_get_bpf_instance', 'instance_id'),
     ],

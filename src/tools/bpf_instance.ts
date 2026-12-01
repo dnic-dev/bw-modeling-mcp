@@ -22,8 +22,22 @@ import {
 
 type Format = 'text' | 'raw';
 
-export const INSTANCE_STATUS: Record<string, string> = { IN: 'created or suspended', AC: 'active', WF: 'all activities completed, waiting to be finalized', FI: 'finalized' };
-export const ACTIVITY_STATUS: Record<string, string> = { OP: 'open', PE: 'pending, a predecessor is open', CO: 'completed' };
+export const INSTANCE_STATUS: Record<string, string> = {
+  IN: 'inactive: not started yet, or suspended',
+  AC: 'active',
+  WF: 'all activities completed, waiting to be finalized',
+  FI: 'finalized',
+  SC: 'scheduled to start',
+};
+export const ACTIVITY_STATUS: Record<string, string> = {
+  PE: 'pending',
+  OP: 'open',
+  SU: 'submitted, waiting for the reviewer',
+  CO: 'completed',
+  RO: 'reopened',
+  RJ: 'rejected by the reviewer',
+  DE: 'delayed, a preceding activity was reopened',
+};
 
 // ── Request forms ────────────────────────────────────────────────────────────
 
@@ -51,19 +65,30 @@ export function instanceCreateData(templateId: string, version: string, context:
 export const instancesData = (instanceIds: string[]): Json => ({ Instances: instanceIds });
 export const activityInstsData = (activityInstIds: string[]): Json => ({ ActivityInsts: activityInstIds });
 
-/** Role of a person on an activity instance: O performs it. */
+/** Roles of a person on an activity instance: O performs it, R reviews it. */
 export const PERFORMER_ROLE = 'O';
+export const REVIEWER_ROLE = 'R';
+
+export function roleEntries(role: string, users: string[] = [], teams: string[] = []): Json[] {
+  return [
+    ...users.map((u) => ({ HumanRole: role, IsTeam: false, UserTeamId: upper(u) })),
+    ...teams.map((t) => ({ HumanRole: role, IsTeam: true, UserTeamId: upper(t) })),
+  ];
+}
 
 /**
- * `Data` of change_assignment on ACTY: per activity instance the complete list of its performers,
- * users and teams, as the assignment dialog of the web client sends it.
+ * `Data` of change_assignment on ACTY. The service replaces every assignment of an activity
+ * instance, performers and reviewers alike, with the list sent for it, so each entry carries the
+ * complete list of both roles.
  */
+export function assignmentData(entries: Array<{ id: string; people: Json[] }>): Json {
+  return { ActivityInsts: entries.map((e) => ({ ActivityInstId: e.id, PeopleAssignments: e.people })) };
+}
+
+/** The same performers, users and teams, for every activity instance named. */
 export function activityAssignmentData(activityInstIds: string[], users: string[], teams: string[] = []): Json {
-  const people = [
-    ...users.map((u) => ({ HumanRole: PERFORMER_ROLE, IsTeam: false, UserTeamId: upper(u) })),
-    ...teams.map((t) => ({ HumanRole: PERFORMER_ROLE, IsTeam: true, UserTeamId: upper(t) })),
-  ];
-  return { ActivityInsts: activityInstIds.map((id) => ({ ActivityInstId: id, PeopleAssignments: people })) };
+  const people = roleEntries(PERFORMER_ROLE, users, teams);
+  return assignmentData(activityInstIds.map((id) => ({ id, people })));
 }
 
 // ── Reading an answer ────────────────────────────────────────────────────────
@@ -122,10 +147,11 @@ function describeInstanceRow(row: Json): string {
 const activityNameOf = (row: Json): string => text(ci(row, 'ActivityName', 'Name')) || text(ci(ci(row, 'Activity'), 'ActivityName'));
 
 /** The people assigned to an activity instance, by role. `undefined` when the row carries no assignment list at all. */
-export function activityPeople(row: Json): { performers: string[]; others: string[] } | undefined {
+export function activityPeople(row: Json): { performers: string[]; reviewers: string[]; others: string[] } | undefined {
   const list = ci(row, 'PeopleAssignments');
   if (!Array.isArray(list)) return undefined;
   const performers: string[] = [];
+  const reviewers: string[] = [];
   const others: string[] = [];
   for (const p of list as Json[]) {
     const id = text(ci(p, 'UserTeamId', 'UserId')).trim();
@@ -133,9 +159,20 @@ export function activityPeople(row: Json): { performers: string[]; others: strin
     const label = ci(p, 'IsTeam') === true ? `team ${id}` : id;
     const role = text(ci(p, 'HumanRole')).trim().toUpperCase();
     if (!role || role === PERFORMER_ROLE) performers.push(label);
+    else if (role === REVIEWER_ROLE) reviewers.push(label);
     else others.push(`${label} (role ${role})`);
   }
-  return { performers, others };
+  return { performers, reviewers, others };
+}
+
+/** The assignments of an activity instance in one role, in the form change_assignment takes. */
+export function storedRoleEntries(row: Json, role: string): Json[] {
+  const list = ci(row, 'PeopleAssignments');
+  if (!Array.isArray(list)) return [];
+  return (list as Json[])
+    .filter((p) => (text(ci(p, 'HumanRole')).trim().toUpperCase() || PERFORMER_ROLE) === role)
+    .map((p) => ({ HumanRole: role, IsTeam: ci(p, 'IsTeam') === true, UserTeamId: text(ci(p, 'UserTeamId', 'UserId')).trim() }))
+    .filter((p) => p.UserTeamId);
 }
 
 function describeActivityRow(row: Json): string {
@@ -150,6 +187,7 @@ function describeActivityRow(row: Json): string {
     (dim || member) && `${dim || 'driving dimension'}=${member || '?'}`,
     `status ${labelled(status, ACTIVITY_STATUS)}`,
     people && `performer ${people.performers.join(', ') || 'none'}`,
+    people && people.reviewers.length > 0 && `reviewer ${people.reviewers.join(', ')}`,
     people && people.others.length > 0 && people.others.join(', '),
     `id ${text(ci(row, 'ActivityInstId')) || '?'}`,
   ];
@@ -166,10 +204,19 @@ export function missingPerformerNote(instance: Json): string | undefined {
   );
 }
 
+/** The note for activity instances that wait for a review nobody is assigned to. */
+export function missingReviewerNote(instance: Json): string | undefined {
+  const stuck = activityInstances(instance).filter((a) => statusOf(a) === 'SU' && activityPeople(a)?.reviewers.length === 0);
+  if (stuck.length === 0) return undefined;
+  return (
+    `${stuck.length} activity instance(s) are submitted and have no reviewer: ${stuck.map((a) => `[${text(ci(a, 'ActivityOrdinal'))}] ${activityNameOf(a)}`).join(', ')}. ` +
+    'Nobody can approve or reject them; assign reviewers with set_activity_performers (reviewers, reviewer_teams).'
+  );
+}
+
 export function formatInstance(environment: string, instance: Json, extraNotes: string[] = []): string {
   const activities = activityInstances(instance);
-  const missing = missingPerformerNote(instance);
-  const notes = [...extraNotes, ...(missing ? [missing] : [])];
+  const notes = [...extraNotes, missingPerformerNote(instance), missingReviewerNote(instance)].filter((n): n is string => Boolean(n));
   return [
     `BPF process instance ${idOf(instance) || '?'} in environment ${upper(environment)}`,
     `Template: ${templateOf(instance) || '?'}, template version ${versionOf(instance) || '?'}`,
@@ -308,25 +355,89 @@ async function reread(client: BpfClient, environment: string, instanceId: string
   return `${headline}\n\n${formatInstance(environment, instance, [...extra, ...(note ? [note] : [])])}`;
 }
 
-export interface CreateInstanceArgs {
+export interface PeopleArgs {
+  performers?: string[];
+  performer_teams?: string[];
+  reviewers?: string[];
+  reviewer_teams?: string[];
+}
+
+const cleaned = (list?: string[]): string[] => (list ?? []).map((v) => v.trim()).filter(Boolean);
+
+const activityLabel = (row: Json): string => `[${text(ci(row, 'ActivityOrdinal')) || '?'}] ${activityNameOf(row) || '(no name)'}`;
+
+/** The ordinals of the activities of a template version that require a review. */
+export function reviewOrdinals(template: Json): Set<number> {
+  const activities = Array.isArray(template.Activities) ? (template.Activities as Json[]) : [];
+  return new Set(activities.filter((a) => a.RequireReview === true).map((a) => Number(a.ActivityOrdinal)));
+}
+
+/** The same for the template version an instance runs on; undefined when that version cannot be read. */
+async function reviewOrdinalsOf(client: BpfClient, environment: string, instance: Json): Promise<Set<number> | undefined> {
+  const template = templateOf(instance);
+  const version = versionOf(instance);
+  if (!template || !version) return undefined;
+  try {
+    return reviewOrdinals(await readTemplate(client, environment, template, version));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The assignment each target activity instance gets. A role that is not given keeps the people
+ * it has, because the service replaces both roles at once. Throws before anything is sent when
+ * an activity would be left without a performer, or without a reviewer although it requires one.
+ */
+export function plannedAssignments(targets: Json[], args: PeopleArgs, needsReview?: Set<number>): Array<{ id: string; people: Json[] }> {
+  const performers = roleEntries(PERFORMER_ROLE, cleaned(args.performers), cleaned(args.performer_teams));
+  const reviewers = roleEntries(REVIEWER_ROLE, cleaned(args.reviewers), cleaned(args.reviewer_teams));
+  const performersGiven = args.performers !== undefined || args.performer_teams !== undefined;
+  const reviewersGiven = args.reviewers !== undefined || args.reviewer_teams !== undefined;
+  const noPerformer: string[] = [];
+  const noReviewer: string[] = [];
+  const entries = targets.map((row) => {
+    const o = performersGiven ? performers : storedRoleEntries(row, PERFORMER_ROLE);
+    const r = reviewersGiven ? reviewers : storedRoleEntries(row, REVIEWER_ROLE);
+    if (o.length === 0) noPerformer.push(activityLabel(row));
+    if (r.length === 0 && needsReview?.has(Number(ci(row, 'ActivityOrdinal')))) noReviewer.push(activityLabel(row));
+    return { id: text(ci(row, 'ActivityInstId')).trim(), people: [...o, ...r] };
+  });
+  if (noPerformer.length > 0) {
+    throw new Error(`Nothing was changed: ${noPerformer.join(', ')} would be left without a performer. Pass performers or performer_teams.`);
+  }
+  if (noReviewer.length > 0) {
+    throw new Error(
+      `Nothing was changed: ${noReviewer.join(', ')} require a review and would be left without a reviewer, which the service refuses. ` +
+        'Pass reviewers or reviewer_teams as well.',
+    );
+  }
+  return entries.filter((e) => e.id);
+}
+
+export interface CreateInstanceArgs extends PeopleArgs {
   environment: string;
   template_id: string;
   context: ContextValue[];
   owners: string[];
   template_version?: string;
   start?: boolean;
-  performers?: string[];
-  performer_teams?: string[];
 }
+
+const hasPeople = (args: PeopleArgs): boolean =>
+  cleaned(args.performers).length + cleaned(args.performer_teams).length + cleaned(args.reviewers).length + cleaned(args.reviewer_teams).length > 0;
 
 export async function bwCreateBpfInstance(client: BpfClient, args: CreateInstanceArgs): Promise<string> {
   const key = templateKey(args.environment, args.template_id);
   if (!args.owners?.length) throw new Error('owners is required: at least one user who owns the instance.');
   const rows = await listVersions(client, args.environment, args.template_id);
-  const released = releasedVersion(rows)?.version;
-  const version = args.template_version?.trim() ? args.template_version.trim().padStart(4, '0') : released;
+  const version = releasedVersion(rows)?.version;
   if (!version) {
     throw new Error(`Template ${key} has no released version, so no instance can be created. Activate the template first.`);
+  }
+  const wanted = args.template_version?.trim() ? args.template_version.trim().padStart(4, '0') : version;
+  if (wanted !== version) {
+    throw new Error(`Nothing was created: an instance is created on the released version of a template only, which is ${version} for ${key}, not ${wanted}.`);
   }
 
   const template = await readTemplate(client, args.environment, args.template_id, version);
@@ -354,56 +465,125 @@ export async function bwCreateBpfInstance(client: BpfClient, args: CreateInstanc
     throw new Error(`CREATE answered without an instance id, so the instance cannot be confirmed. Validation: ${JSON.stringify(validation ?? data ?? null).slice(0, 400)}`);
   }
   let headline = `Created instance ${instanceId} of template ${key} version ${version}.`;
-  if (args.performers?.length || args.performer_teams?.length) {
-    const created = await readInstance(client, args.environment, instanceId);
-    const ids = activityInstances(created).map((a) => text(ci(a, 'ActivityInstId')).trim()).filter(Boolean);
-    if (ids.length > 0) {
-      await ina(client, args.environment, 'change_assignment', {
-        What: 'ACTY',
-        Data: activityAssignmentData(ids, args.performers ?? [], args.performer_teams ?? []),
-      });
-      headline += ` Assigned the performers to ${ids.length} activity instance(s).`;
+  try {
+    if (hasPeople(args)) {
+      const created = await readInstance(client, args.environment, instanceId);
+      const entries = plannedAssignments(activityInstances(created), args, reviewOrdinals(template));
+      if (entries.length > 0) {
+        await ina(client, args.environment, 'change_assignment', { What: 'ACTY', Data: assignmentData(entries) });
+        headline += ` Assigned the people to ${entries.length} activity instance(s).`;
+      }
     }
+    if (args.start) {
+      await ina(client, args.environment, 'start', { What: 'INST', Data: instancesData([instanceId]) });
+      headline += ' Started it.';
+    }
+  } catch (error) {
+    throw new Error(`${headline} The next step failed, and the instance exists as it is: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (args.start) {
-    await ina(client, args.environment, 'start', { What: 'INST', Data: instancesData([instanceId]) });
-    headline += ' Started it.';
-  }
-  const extra = version !== released && released ? [`The instance was created on version ${version}; the released version is ${released}.`] : [];
-  return reread(client, args.environment, instanceId, headline, extra);
+  return reread(client, args.environment, instanceId, headline);
 }
+
+export type InstanceAction = 'start' | 'suspend' | 'resume' | 'reset' | 'finalize' | 'ARCHIVE';
 
 const LIST_ACTIONS: Record<string, string> = { start: 'Started', suspend: 'Suspended', resume: 'Resumed' };
 const ID_ACTIONS: Record<string, string> = { reset: 'Reset', finalize: 'Finalized', ARCHIVE: 'Archived' };
 
+/** The statuses an instance action is allowed in, and the statuses it leads to. */
+const INSTANCE_RULES: Record<InstanceAction, { from: string[]; to: string[] }> = {
+  start: { from: ['IN', 'SC'], to: ['AC'] },
+  suspend: { from: ['AC', 'WF', 'SC'], to: ['IN'] },
+  resume: { from: ['IN'], to: ['AC', 'WF'] },
+  reset: { from: ['AC', 'WF'], to: ['AC'] },
+  finalize: { from: ['WF'], to: ['FI'] },
+  ARCHIVE: { from: ['IN', 'FI', 'WF', 'SC'], to: [] },
+};
+
+const NEXT_STEP: Partial<Record<InstanceAction, Record<string, string>>> = {
+  start: { AC: 'It is running already.', WF: 'It is running already.', FI: 'A finalized instance cannot be started again.' },
+  suspend: { IN: 'It is not running.', FI: 'A finalized instance cannot be suspended.' },
+  resume: { AC: 'It is running already.', WF: 'It is running already.', SC: 'A scheduled instance is started with start_instance.', FI: 'A finalized instance cannot be resumed.' },
+  reset: { IN: 'Resume or start it first.', SC: 'It has not started yet.', FI: 'A finalized instance cannot be reset.' },
+  finalize: { AC: 'Activities are still open; an instance is finalized once all are completed.', IN: 'Resume it first.', SC: 'It has not started yet.', FI: 'It is finalized already.' },
+  ARCHIVE: { AC: 'Suspend it first, or let it finish.' },
+};
+
+/** Why an instance action cannot run on the instance as read, or undefined when it can. */
+export function instanceActionRefusal(action: InstanceAction, instance: Json): string | undefined {
+  const status = statusOf(instance);
+  if (!status) return undefined;
+  const id = idOf(instance) || '?';
+  if (!INSTANCE_RULES[action].from.includes(status)) {
+    return `Instance ${id} has status ${labelled(status, INSTANCE_STATUS)}, so ${action.toLowerCase()} was not sent. ${NEXT_STEP[action]?.[status] ?? ''}`.trim();
+  }
+  const activities = activityInstances(instance);
+  if (status !== 'IN' || activities.length === 0) return undefined;
+  const neverStarted = activities.every((a) => statusOf(a) === 'PE');
+  if (action === 'start' && !neverStarted) {
+    return (
+      `Instance ${id} was started before and is suspended, so nothing was done: start would set its first activities back to open, ` +
+      'completed ones included, and reset its start date. Use resume_instance to continue it, and reset_instance after that to begin again.'
+    );
+  }
+  if (action === 'resume' && neverStarted) {
+    return `Instance ${id} was never started, so nothing was done: resume would set it to active without opening an activity. Use start_instance.`;
+  }
+  return undefined;
+}
+
+/** A read failed because the instance is gone, as after deleting or archiving it. */
+export function isGone(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /RSBPCB_EXCEPTION101\b/.test(message) || /does not exist|existiert nicht|was not found/i.test(message);
+}
+
 /** start, suspend, resume (instance list in `Data`) and reset, finalize, ARCHIVE (instance id). */
-export async function bwBpfInstanceAction(
-  client: BpfClient,
-  action: 'start' | 'suspend' | 'resume' | 'reset' | 'finalize' | 'ARCHIVE',
-  args: { environment: string; instance_id: string },
-): Promise<string> {
+export async function bwBpfInstanceAction(client: BpfClient, action: InstanceAction, args: { environment: string; instance_id: string }): Promise<string> {
   const id = args.instance_id.trim();
+  const refusal = instanceActionRefusal(action, await readInstance(client, args.environment, id));
+  if (refusal) throw new Error(refusal);
   if (action in LIST_ACTIONS) {
     await ina(client, args.environment, action, { What: 'INST', Data: instancesData([id]) });
   } else {
     await ina(client, args.environment, action, { What: 'INST', InstanceId: id });
   }
   const done = `${LIST_ACTIONS[action] ?? ID_ACTIONS[action]} instance ${id}.`;
+  let after: Json;
   try {
-    return await reread(client, args.environment, id, done);
+    after = await readInstance(client, args.environment, id);
   } catch (error) {
     if (action !== 'ARCHIVE') throw error;
-    return `${done} The instance is no longer returned by a read.`;
+    if (isGone(error)) return `${done} It was moved to the archive and removed from the runtime tables; this service cannot bring it back.`;
+    return `${done} The read after it failed, so the result is not confirmed: ${error instanceof Error ? error.message : String(error)}`;
   }
+  const status = statusOf(after);
+  if (action === 'ARCHIVE') {
+    throw new Error(`The service accepted ARCHIVE without an error, but a read still returns instance ${id} with status ${labelled(status, INSTANCE_STATUS)}.`);
+  }
+  if (status && !INSTANCE_RULES[action].to.includes(status)) {
+    throw new Error(
+      `The service accepted ${action} without an error, but instance ${id} has status ${labelled(status, INSTANCE_STATUS)} afterwards, ` +
+        `not ${INSTANCE_RULES[action].to.join(' or ')}. Nothing can be assumed to have changed.`,
+    );
+  }
+  const note = await olderVersionNote(client, args.environment, after);
+  return `${done}\n\n${formatInstance(args.environment, after, note ? [note] : [])}`;
 }
 
 export async function bwDeleteBpfInstance(client: BpfClient, args: { environment: string; instance_id: string; suspend_first?: boolean }): Promise<string> {
   const id = args.instance_id.trim();
   const before = await readInstance(client, args.environment, id);
+  const status = statusOf(before);
   const steps: string[] = [];
-  if (statusOf(before) === 'AC') {
+  if (status === 'FI') {
+    throw new Error(`Instance ${id} is finalized and nothing was deleted: a finalized instance can be neither suspended nor deleted. archive_instance removes it from the runtime tables.`);
+  }
+  if (status === 'AC' || status === 'WF') {
     if (!args.suspend_first) {
-      throw new Error(`Instance ${id} is active and nothing was deleted: an instance is deleted while suspended. Pass suspend_first: true to suspend it and delete it in one call.`);
+      throw new Error(
+        `Instance ${id} has status ${labelled(status, INSTANCE_STATUS)} and nothing was deleted: an instance is deleted while suspended. ` +
+          'Pass suspend_first: true to suspend it and delete it in one call.',
+      );
     }
     await ina(client, args.environment, 'suspend', { What: 'INST', Data: instancesData([id]) });
     steps.push(`Suspended instance ${id}.`);
@@ -413,43 +593,41 @@ export async function bwDeleteBpfInstance(client: BpfClient, args: { environment
   try {
     const after = await readInstance(client, args.environment, id);
     if (idOf(after)) return `${steps.join(' ')} WARNING: a read still returns the instance, with status ${labelled(statusOf(after), INSTANCE_STATUS)}.`;
-  } catch {
-    // Gone, as intended.
+  } catch (error) {
+    if (!isGone(error)) return `${steps.join(' ')} The read after it failed, so the result is not confirmed: ${error instanceof Error ? error.message : String(error)}`;
   }
   return `${steps.join(' ')} A read no longer returns it.`;
 }
 
 export async function bwChangeBpfInstanceOwner(client: BpfClient, args: { environment: string; instance_id: string; owners: string[] }): Promise<string> {
   const id = args.instance_id.trim();
-  if (!args.owners?.length) throw new Error('owners is required: the users who own the instance from now on.');
+  const owners = cleaned(args.owners).map(upper);
+  if (owners.length === 0) throw new Error('owners is required: the users who own the instance from now on. The list replaces the owners in place; a team cannot own an instance.');
   await ina(client, args.environment, 'change_assignment', {
     What: 'INST',
     InstanceId: id,
-    Data: { PeopleAssignments: args.owners.map((o) => ({ UserId: upper(o) })) },
+    Data: { PeopleAssignments: owners.map((o) => ({ UserId: o })) },
   });
   return reread(client, args.environment, id, `Changed the owner of instance ${id}.`);
 }
 
-export interface SetPerformersArgs {
+export interface SetPerformersArgs extends PeopleArgs {
   environment: string;
   instance_id: string;
-  performers?: string[];
-  performer_teams?: string[];
   activity?: string | number;
   member?: string;
   activity_instance_id?: string;
 }
 
 /**
- * Set the performers of the activity instances of an instance: of all of them, or of the one that
- * activity_instance_id or activity (with member) names. The list given replaces the one in place.
+ * Set the performers and reviewers of the activity instances of an instance: of all of them, or
+ * of the one that activity_instance_id or activity (with member) names. A role that is given
+ * replaces the people in that role; a role that is not given keeps them.
  */
 export async function bwSetBpfActivityPerformers(client: BpfClient, args: SetPerformersArgs): Promise<string> {
   const id = args.instance_id?.trim();
   if (!id) throw new Error('instance_id is required.');
-  const users = (args.performers ?? []).map((u) => u.trim()).filter(Boolean);
-  const teams = (args.performer_teams ?? []).map((t) => t.trim()).filter(Boolean);
-  if (users.length + teams.length === 0) throw new Error('Nothing was changed: pass performers (users) or performer_teams.');
+  if (!hasPeople(args)) throw new Error('Nothing was changed: pass performers, performer_teams, reviewers or reviewer_teams.');
   const instance = await readInstance(client, args.environment, id);
   const all = activityInstances(instance);
   let targets: Json[];
@@ -462,10 +640,10 @@ export async function bwSetBpfActivityPerformers(client: BpfClient, args: SetPer
   } else {
     targets = all;
   }
-  const ids = targets.map((a) => text(ci(a, 'ActivityInstId')).trim()).filter(Boolean);
-  if (ids.length === 0) throw new Error(`Nothing was changed: instance ${id} has no activity instances.`);
-  await ina(client, args.environment, 'change_assignment', { What: 'ACTY', Data: activityAssignmentData(ids, users, teams) });
-  return reread(client, args.environment, id, `Set the performers of ${ids.length} activity instance(s) of instance ${id}.`);
+  const entries = plannedAssignments(targets, args, await reviewOrdinalsOf(client, args.environment, instance));
+  if (entries.length === 0) throw new Error(`Nothing was changed: instance ${id} has no activity instances.`);
+  await ina(client, args.environment, 'change_assignment', { What: 'ACTY', Data: assignmentData(entries) });
+  return reread(client, args.environment, id, `Set the people of ${entries.length} activity instance(s) of instance ${id}.`);
 }
 
 export interface ActivityActionArgs {
@@ -497,6 +675,9 @@ export function findActivityInstance(instance: Json, activity: string | number, 
 
 const ACTIVITY_ACTIONS: Record<string, string> = { complete: 'Completed', reopen: 'Reopened', approve: 'Approved', reject: 'Rejected' };
 
+/** The statuses an activity action leaves the activity instance in. */
+const ACTIVITY_RESULT: Record<string, string[]> = { complete: ['CO', 'SU'], approve: ['CO'], reject: ['RJ'], reopen: ['RO'] };
+
 export async function bwBpfActivityAction(
   client: BpfClient,
   action: 'complete' | 'reopen' | 'approve' | 'reject',
@@ -513,7 +694,26 @@ export async function bwBpfActivityAction(
     if (!activityInstId) throw new Error('The matching activity instance carries no id.');
   }
   await ina(client, args.environment, action, { What: 'ACTY', Data: activityInstsData([activityInstId]) });
-  const done = `${ACTIVITY_ACTIONS[action]} activity instance ${activityInstId}.`;
-  if (!instanceId) return `${done} Pass instance_id as well to have the instance read back with the new status.`;
-  return reread(client, args.environment, instanceId, done);
+  if (!instanceId) {
+    return (
+      `The service accepted ${action} for activity instance ${activityInstId} without an error. That is not confirmed: the service also answers ` +
+      'without an error when it did nothing. Pass instance_id as well to have the new status read back and checked.'
+    );
+  }
+  const wantedId = activityInstId.toUpperCase();
+  const after = await readInstance(client, args.environment, instanceId);
+  const row = activityInstances(after).find((a) => text(ci(a, 'ActivityInstId')).trim().toUpperCase() === wantedId);
+  const status = row ? statusOf(row) : '';
+  if (!row || (status && !ACTIVITY_RESULT[action].includes(status))) {
+    const found = row
+      ? `activity instance ${activityInstId} has status ${labelled(status, ACTIVITY_STATUS)} afterwards`
+      : `instance ${instanceId} has no activity instance ${activityInstId}`;
+    throw new Error(`The service accepted ${action} without an error, but ${found}. Nothing can be assumed to have changed.`);
+  }
+  const done =
+    action === 'complete' && status === 'SU'
+      ? `Submitted activity instance ${activityInstId} for review; it is completed once a reviewer approves it.`
+      : `${ACTIVITY_ACTIONS[action]} activity instance ${activityInstId}.`;
+  const note = await olderVersionNote(client, args.environment, after);
+  return `${done}\n\n${formatInstance(args.environment, after, note ? [note] : [])}`;
 }

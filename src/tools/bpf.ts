@@ -36,6 +36,7 @@ export const STATUS_LABELS: Record<string, string> = {
   A: 'released',
   I: 'earlier version',
   E: 'draft in editing',
+  V: 'archived',
 };
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -164,9 +165,10 @@ export function evaluateInaResponse(body: string, label: string): InaResult {
   const error = json.Error as Json | undefined | null;
 
   const fail = (): never => {
+    const detailTexts = new Set(details.map((d) => text(ci(d, 'Message')).trim()));
     const parts = [
-      ...details.map((d) => [text(ci(d, 'Code')), text(ci(d, 'Message'))].filter(Boolean).join(': ')),
-      ...messages,
+      ...details.map((d) => [text(ci(d, 'Code')), text(ci(d, 'Message')).trim()].filter(Boolean).join(': ')),
+      ...messages.filter((m) => !detailTexts.has(m)),
     ].filter(Boolean);
     if (parts.length === 0 && error) parts.push(excerpt(JSON.stringify(error)));
     const hint = details.some((d) => text(ci(d, 'Code')) === 'RSBPCB_EXCEPTION754') ? ` ${DELETE_REPORT_HINT}` : '';
