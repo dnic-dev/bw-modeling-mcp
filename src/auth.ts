@@ -56,6 +56,22 @@ export interface OAuthSettings {
   gatewayIps: string[];
   /** Origins of browser-based clients, for CORS. */
   allowedOrigins: string[];
+  /** Key for registered client_ids, OAuth state and refresh tokens; the XSUAA client secret when unset. */
+  signingSecret?: string;
+}
+
+const MIN_SIGNING_SECRET = 32;
+
+function signingSecretFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.BW_OAUTH_SIGNING_SECRET?.trim();
+  if (!raw) return undefined;
+  if (raw.length < MIN_SIGNING_SECRET) {
+    throw new Error(
+      `BW_OAUTH_SIGNING_SECRET must be at least ${MIN_SIGNING_SECRET} characters long. ` +
+        'Generate one with `openssl rand -base64 48`.',
+    );
+  }
+  return raw;
 }
 
 function list(value: string | undefined): string[] {
@@ -81,6 +97,7 @@ export function oauthSettingsFromEnv(env: NodeJS.ProcessEnv): OAuthSettings {
     registerRateLimit: whole(env, 'BW_OAUTH_REGISTER_RATE_LIMIT', 60),
     gatewayIps: list(env.BW_OAUTH_GATEWAY_IPS),
     allowedOrigins: list(env.BW_ALLOWED_ORIGINS),
+    signingSecret: signingSecretFromEnv(env),
   };
 }
 
@@ -216,6 +233,9 @@ export function setupOAuth(app: Express, options: OAuthOptions, log: Logger): Re
     // locked it out until the connection was recreated by hand. Narrowing the redirect list or
     // rotating the signing secret still withdraws registrations.
     dcrTtlSeconds: 0,
+    // Without a secret of its own the key is the XSUAA client secret, which changes whenever
+    // the service binding is recreated and then withdraws every registration with it.
+    dcrSigningSecret: settings.signingSecret,
     // The list always gates the pre-registered client. A dynamically registered client may
     // name any https callback unless the operator switched the strict mode on: the approval
     // page shows the user where the code goes, and a list of known vendors would lock out
@@ -226,7 +246,7 @@ export function setupOAuth(app: Express, options: OAuthOptions, log: Logger): Re
     logger: log,
   });
 
-  bindRefreshTokens(provider, new RefreshTokenBinding(credentials.clientsecret));
+  bindRefreshTokens(provider, new RefreshTokenBinding(settings.signingSecret ?? credentials.clientsecret));
 
   // Parameters of a POST /authorize may arrive in the query, and the redirect URI of a client
   // that uses the pre-registered client id is added to it when the list allows it. The form
@@ -274,6 +294,7 @@ export function setupOAuth(app: Express, options: OAuthOptions, log: Logger): Re
     xsappname: credentials.xsappname,
     appUrl,
     gatewayAddresses: settings.gatewayIps.length,
+    signingKey: settings.signingSecret ? 'BW_OAUTH_SIGNING_SECRET' : 'XSUAA client secret',
   });
 
   const verifier = createChainedTokenVerifier(

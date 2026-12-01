@@ -38,6 +38,9 @@ applications:
       # Limit client registration to the known MCP clients and BW_OAUTH_REDIRECT_URIS.
       # Off by default, so that a client of any vendor can sign in.
       # BW_OAUTH_REDIRECT_STRICT: "on"
+      # Key for registered clients, so that they survive a recreated XSUAA binding.
+      # Set it as a secret (cf set-env bw-modeling-mcp BW_OAUTH_SIGNING_SECRET ...), not here.
+      # BW_OAUTH_SIGNING_SECRET: ""
       # CORS, only for browser-based MCP clients. Native clients do not need it.
       # BW_ALLOWED_ORIGINS: "https://claude.ai"
     services:
