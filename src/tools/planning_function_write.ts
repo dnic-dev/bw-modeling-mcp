@@ -93,7 +93,7 @@ function escapeRegex(value: string): string {
 /** Rewrites the short references of a GET body into the form the PUT is sent with. */
 export function toPutReferences(xml: string): string {
   return xml
-    .replace(/(=")([A-Za-z0-9_]+)\.composite#/g, '$1../../../infoprov/a/$2.composite#')
+    .replace(/(=")([A-Za-z0-9_$]+)\.composite#/g,'$1../../../infoprov/a/$2.composite#')
     .replace(/(planningServiceType=")([A-Za-z0-9_]+)\.plst#\/\//, '$1../../../plst/$2/a/model.plst#//');
 }
 

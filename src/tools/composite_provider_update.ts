@@ -5,6 +5,7 @@ import {
   freshRead,
   bwSeg,
   bwEscapeName,
+  bwUnescapeName,
 } from '../bw-client.js';
 import { enterScope, leaveScope } from './composite_provider_nodes.js';
 import {
@@ -69,8 +70,8 @@ function parseInputs(xml: string): CompositeInput[] {
     const block = m[0];
     const openTag = block.match(/<input\b[^>]*>/)?.[0] ?? '';
     const entity = block.match(/<entity>([^<]*)<\/entity>/)?.[1] ?? '';
-    const providerName =
-      attr(openTag, 'name') || entity.split('/').pop()?.replace(/\.composite#\/\/$/, '') || '';
+    const providerName = bwUnescapeName(
+      attr(openTag, 'name') || (entity.split('/').pop()?.replace(/\.composite#\/\/$/, '') ?? ''));
     inputs.push({ block, alias: attr(openTag, 'alias'), providerName: providerName.toUpperCase() });
   }
   return inputs;
@@ -201,7 +202,7 @@ export async function bwUpdateCompositeProvider(
 ): Promise<string> {
   const cpUpper = compositeProviderName.toUpperCase();
   const fieldNames = splitList(infoObjectName);
-  const providerFilter = splitList(sourceProviders);
+  const providerFilter = splitList(sourceProviders).map(bwUnescapeName);
 
   if (fieldNames.length === 0) {
     return JSON.stringify({

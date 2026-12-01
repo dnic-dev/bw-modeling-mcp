@@ -165,6 +165,11 @@ export function bwEscapeName(name: string): string {
   return name.replace(/\//g, '$').replace(/:/g, '!');
 }
 
+/** Reverse of `bwEscapeName`: turns a name read from a URI or entity reference back into its BW form. */
+export function bwUnescapeName(name: string): string {
+  return name.replace(/\$/g, '/').replace(/!/g, ':');
+}
+
 /**
  * Encode an object name as a lowercase `/sap/bw/modeling/{type}/{name}` path segment.
  * For a plain ASCII name this is byte-identical to `name.toLowerCase()`.

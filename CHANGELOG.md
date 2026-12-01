@@ -20,6 +20,8 @@
 
 ### Fixed
 
+- **CompositeProviders on namespaced providers** — an input on a provider in a namespace (`/NS/OBJECT_NAME`) was written into the CompositeProvider with its raw slashes, and the backend kept only the part after the last slash. An input added in its escaped form (`$NS$OBJECT_NAME`) was stored correctly but read back without the namespace, so adding fields, changing mappings or navigation attributes, replacing the input and every other step that reads the metadata of the input provider asked the backend for a provider that does not exist and failed with 404. The input reference is now escaped the way the backend expects, and the provider is read back with its namespace; reading the CompositeProvider shows its inputs as `/NS/OBJECT_NAME` as well. The same applies to the provider under a new aggregation level and to the aggregation level a planning function refers to.
+
 - **Removing the first activity of a BPF template no longer breaks its validation** — the remaining activities were numbered from the lowest number in use, and the service takes any numbering other than 1 to n for out of order, so the template failed validation and activation afterwards. Activities are now always numbered from 1.
 
 - **Removing a BPF activity says what happens to its workspaces** — the answer said they were kept. The service deletes the workspaces of a removed activity with their actions, and the answer now says so. Deleting the only version of a template says that the template is gone.

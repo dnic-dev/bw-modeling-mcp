@@ -5,6 +5,8 @@ import {
   freshRead,
   bwSeg,
   bwSegUpper,
+  bwEscapeName,
+  bwUnescapeName,
   stripInfoAreaSentinel,
 } from '../bw-client.js';
 import {
@@ -272,7 +274,7 @@ export async function bwGetCompositeProvider(
   while ((im = inputRegex.exec(viewNodeBody)) !== null) {
     const inputAttrs = im[1];
     const inputBody = im[2];
-    const name = attr(inputAttrs, 'name');
+    const name = bwUnescapeName(attr(inputAttrs, 'name'));
     if (!name) continue;
     const alias = attr(inputAttrs, 'alias');
     const lastModified = attr(inputAttrs, 'lastModified');
@@ -431,7 +433,7 @@ export function buildEntityRef(providerName: string): string {
     const type = hanaViewTypes.get(providerName.trim()) ?? HANA_VIEW_TYPES[0];
     return `../../../hana/repository/${view.packageName.replace(/\./g, '/')}/${view.viewName}.${type}#/`;
   }
-  return `../../../infoprov_dt/a/${providerName.trim().toUpperCase()}.composite#//`;
+  return `../../../infoprov_dt/a/${bwEscapeName(providerName.trim().toUpperCase())}.composite#//`;
 }
 
 /** "<package>::<view>" when the input is a SAP HANA view. */
@@ -1269,7 +1271,7 @@ function nextInputAlias(xml: string, nodeName: string, providerType: string): st
 }
 
 /** Extracts the source provider name from an input's entity reference. */
-function extractProviderNameFromInput(inputBlock: string): string | undefined {
+export function extractProviderNameFromInput(inputBlock: string): string | undefined {
   const view = inputBlock.match(
     /<entity>(?:[^<]*hana\/repository\/)?([^<#]+)\/([^<#/]+)\.(calculationview|analyticview|attributeview)#\/<\/entity>/);
   if (view) {
@@ -1277,7 +1279,8 @@ function extractProviderNameFromInput(inputBlock: string): string | undefined {
     hanaViewTypes.set(name, view[3]);
     return name;
   }
-  return inputBlock.match(/(?:infoprov_dt\/a\/)?([A-Za-z0-9_]+)\.composite#\/\//)?.[1];
+  const escaped = inputBlock.match(/(?:infoprov_dt\/a\/)?([A-Za-z0-9_$!]+)\.composite#\/\//)?.[1];
+  return escaped ? bwUnescapeName(escaped) : undefined;
 }
 
 export interface InputProviderDef {

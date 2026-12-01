@@ -5,6 +5,8 @@ import {
   decodeXmlEntities,
   bwSeg,
   bwSegUpper,
+  bwEscapeName,
+  bwUnescapeName,
   stripInfoAreaSentinel,
 } from '../bw-client.js';
 import { RELATION_TYPES, readDataSlices, readPlanningProperties } from './metadata_planning.js';
@@ -524,7 +526,7 @@ export async function bwCreateAggregationLevel(
     `  <endUserTexts label="${escapeXmlAttr(label)}"/>\n` +
     `  <viewNode xsi:type="View:Projection" name="ALVL">\n` +
     `    <input xsi:type="Composite:CompositeInput" selectAll="true">\n` +
-    `      <entity>../../../infoprov/a/${providerUpper}.composite#//</entity>\n` +
+    `      <entity>../../../infoprov/a/${bwEscapeName(providerUpper)}.composite#//</entity>\n` +
     `    </input>\n` +
     `  </viewNode>\n` +
     `  <tlogoProperties adtcore:language="${language}" adtcore:name="${nameUpper}"` +
@@ -641,7 +643,7 @@ export async function bwUpdateAggregationLevelFields(
 
   const providerName =
     xml.match(/<input\b[^>]*\bname="([^"]*)"/)?.[1] ??
-    xml.match(/<entity>(?:.*\/)?([A-Za-z0-9_]+)\.composite#\/\//)?.[1];
+    (bwUnescapeName(xml.match(/<entity>(?:.*\/)?([A-Za-z0-9_$!]+)\.composite#\/\//)?.[1] ?? '') || undefined);
   if (!providerName) {
     throw new Error(`Could not determine the underlying InfoProvider of Aggregation Level ${nameUpper}.`);
   }
