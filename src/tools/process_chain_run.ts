@@ -1,4 +1,4 @@
-import { BwClient, bwSeg } from '../bw-client.js';
+import { BwClient, bw4ChainSeg, bwSeg } from '../bw-client.js';
 
 const MONITORING = '/sap/bc/http/sap/bw4/v1/monitoring';
 const POLL_INTERVAL_MS = 5000;
@@ -82,7 +82,7 @@ export async function bwStartProcessChain(
   const res = await client
     // An empty Buffer, not '': axios serialises an empty string under a JSON content type as
     // `""`, and the handler reads any body as a callback target ("no HTTP destination found").
-    .rawPost(`${MONITORING}/processchains/${bwSeg(chain)}/start`, Buffer.alloc(0), {
+    .rawPost(`${MONITORING}/processchains/${bw4ChainSeg(chain)}/start`, Buffer.alloc(0), {
       'Content-Type': 'application/json',
       Accept: '*/*',
       'x-csrf-token': csrf,

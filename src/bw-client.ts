@@ -178,6 +178,24 @@ export function bwSeg(name: string): string {
   return encodeURIComponent(bwEscapeName(name).toLowerCase());
 }
 
+/**
+ * Encode an object name as a path segment of the BW/4HANA cockpit APIs (`/sap/…/bw4/v1/…`): plain URL
+ * encoding, so `/NS/NAME` becomes `%2Fns%2Fname`. These APIs do not undo the `$` form of `bwSeg`.
+ * A plain name stays byte-identical to `name.toLowerCase()`.
+ */
+export function bw4Seg(name: string): string {
+  return encodeURIComponent(name.toLowerCase());
+}
+
+/**
+ * Same as `bw4Seg`, for the process chain resources (`…/bw4/v1/modeling/processchains/{name}` and the
+ * chain start). Their router does not match a single-encoded slash and takes the name URL-encoded
+ * twice, the way the cockpit sends it (`/NS/NAME` → `%252Fns%252Fname`).
+ */
+export function bw4ChainSeg(name: string): string {
+  return encodeURIComponent(bw4Seg(name));
+}
+
 /** Same as `bwSeg`, for the endpoints that address the object in upper case. */
 export function bwSegUpper(name: string): string {
   return encodeURIComponent(bwEscapeName(name).toUpperCase());

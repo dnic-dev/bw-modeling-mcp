@@ -1,4 +1,4 @@
-import { BwClient, bwSeg, stripInfoAreaSentinel } from '../bw-client.js';
+import { BwClient, bw4Seg, bwSeg, stripInfoAreaSentinel } from '../bw-client.js';
 
 const ACCEPT = 'application/vnd.sap.bw4.modeling.processchain-v1_0_0+json';
 
@@ -116,7 +116,7 @@ async function fetchVariantDetail(
   const NO_DETAIL_TYPES = new Set(['OR', 'AND', 'EXOR', 'CHAIN', 'DTP_LOAD', 'DTP_ADSO']);
   if (NO_DETAIL_TYPES.has(processType.toUpperCase())) return null;
   try {
-    const url = `/sap/bw4/v1/modeling/processtypes/${processType.toLowerCase()}/variants/${bwSeg(variantName)}/m`;
+    const url = `/sap/bw4/v1/modeling/processtypes/${processType.toLowerCase()}/variants/${bw4Seg(variantName)}/m`;
     const result = await client.rawGet(url, { Accept: '*/*' });
     if (result.body.trim().startsWith('<')) return null;
     const parsed = JSON.parse(result.body);

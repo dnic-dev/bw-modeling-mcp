@@ -1,4 +1,4 @@
-import { BwClient, bwSeg, maskSetCookie } from '../bw-client.js';
+import { BwClient, bw4ChainSeg, bw4Seg, maskSetCookie } from '../bw-client.js';
 
 const BASE = '/sap/bc/http/sap/bw4/v1/modeling/processchains';
 const DECISION_VARIANTS_BASE = '/sap/bc/http/sap/bw4/v1/modeling/processtypes/decision/variants';
@@ -1138,7 +1138,7 @@ async function editChainModel(
   opts: { activate?: boolean; transportRequest?: string } = {}
 ): Promise<{ result: Record<string, unknown>; model: any; skipped: boolean }> {
   const { activate = false, transportRequest } = opts;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
 
   let etag: string;
   let model: any;
@@ -1209,7 +1209,7 @@ export async function bwCreateProcessChain(
   params: CreateProcessChainParams
 ): Promise<string> {
   const { name, infoarea, description, steps, edges, activate = false, triggerEvent, transportRequest } = params;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
   const pkg = (params.package?.trim() || '$TMP').toUpperCase();
 
   const { stepNodes, aEdge, stepInlineVariants } = buildModelParts(steps, edges);
@@ -1362,7 +1362,7 @@ export async function bwUpdateProcessChain(
   params: UpdateProcessChainParams
 ): Promise<string> {
   const { name, description, infoarea, steps, edges, activate = false, transportRequest, triggerEvent } = params;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
 
   const { stepNodes, aEdge, stepInlineVariants } = buildModelParts(steps, edges);
 
@@ -1465,7 +1465,7 @@ export async function bwActivateProcessChain(client: BwClient, name: string): Pr
   refreshCsrf(client);
   const csrf = await client.getCsrfToken();
   const res = await client
-    .rawPost(`${BASE}/${name.toLowerCase()}/activate`, '', writeHeaders(csrf))
+    .rawPost(`${BASE}/${bw4ChainSeg(name)}/activate`, '', writeHeaders(csrf))
     .catch((err: Error) => {
       throw new Error(`Activate process chain '${name}': ${err.message}`);
     });
@@ -1522,7 +1522,7 @@ export async function bwCreateDecisionVariant(
   } = params;
 
   const nameUpper = name.toUpperCase();
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4Seg(name);
   const pkg = (pkgArg ?? '$TMP').toUpperCase();
   const uri = `${DECISION_VARIANTS_BASE}/${nameLc}`;
 
@@ -1665,7 +1665,7 @@ export async function bwAddProcessChainErrorLinks(
   params: AddProcessChainErrorLinksParams
 ): Promise<string> {
   const { name, dtps, activate = false, transportRequest } = params;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
 
   // ── Step 1: GET current chain (ETag + model) ───────────────────────────────
   let etag: string;
@@ -1770,7 +1770,7 @@ export async function bwSwapProcessChainDtp(
   params: SwapProcessChainDtpParams
 ): Promise<string> {
   const { name, oldDtp, newDtp, refreshDescription = true, activate = false, transportRequest } = params;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
 
   // ── Step 1: GET current chain (ETag + model) ───────────────────────────────
   let etag: string;
@@ -1800,7 +1800,7 @@ export async function bwSwapProcessChainDtp(
   if (refreshDescription) {
     try {
       const meta = await client.rawGet(
-        `/sap/bc/http/sap/bw4/v1/modeling/processtypes/dtp_load/variants/${bwSeg(newDtp)}/a`,
+        `/sap/bc/http/sap/bw4/v1/modeling/processtypes/dtp_load/variants/${bw4Seg(newDtp)}/a`,
         { Accept: JSON_CT }
       );
       const md = JSON.parse(meta.body);
@@ -1946,7 +1946,7 @@ export async function bwAppendProcessChainDtp(
   params: AppendProcessChainDtpParams
 ): Promise<string> {
   const { name, dtp, adsoact, before, after, predecessor, edgeMode = 'both', activate = false, transportRequest } = params;
-  const nameLc = name.toLowerCase();
+  const nameLc = bw4ChainSeg(name);
 
   // Baseline for the post-activation invariant check: the counts of the model we send.
   // Neither an append nor an in-series splice adds a collector or draws a new edge from
@@ -2215,7 +2215,7 @@ async function readDecisionBranches(
 ): Promise<{ thenEventNo: string; elseEventNo: string; description: string }> {
   let body: string;
   try {
-    body = (await client.rawGet(`${DECISION_VARIANTS_BASE}/${variant.toLowerCase()}`, { Accept: JSON_CT })).body;
+    body = (await client.rawGet(`${DECISION_VARIANTS_BASE}/${bw4Seg(variant)}`, { Accept: JSON_CT })).body;
   } catch (err: any) {
     throw new Error(
       `Decision variant '${variant}' could not be read (${err.message}). ` +

@@ -1,4 +1,4 @@
-import { BwClient, MEDIA_TYPES, bwSeg, createClientFromEnv, lockSessionHeader, resolveMasterSystem } from '../bw-client.js';
+import { BwClient, MEDIA_TYPES, bwEscapeName, bwSeg, createClientFromEnv, lockSessionHeader, resolveMasterSystem } from '../bw-client.js';
 import { resolveLogonUser } from './logon_user.js';
 
 /**
@@ -28,15 +28,15 @@ const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /** One step as the modeling tools write it in the PUT. */
 export function stepXml(step: SequenceStepInput, filterId: string): string {
-  const alvl = step.aggregation_level.trim().toLowerCase();
+  const alvl = bwEscapeName(step.aggregation_level.trim().toLowerCase());
   const filter = step.filter.trim();
   const base =
     `alvl="../../../alvl/${alvl}/a/model.alvl#//" ` +
-    `filter="../../../filter/${filter.toLowerCase()}/A/model.filter#${filterId}" filterName="${esc(filter.toUpperCase())}"`;
+    `filter="../../../filter/${bwEscapeName(filter.toLowerCase())}/A/model.filter#${filterId}" filterName="${esc(filter.toUpperCase())}"`;
   if (step.type === 'input_template') return `<step ${base} type="1"/>`;
   if (step.type !== 'planning_function') throw new Error(`Step type "${step.type}" is neither planning_function nor input_template.`);
   if (!step.planning_function) throw new Error('A planning_function step needs planning_function.');
-  return `<step ${base} planningService="../../../plse/${step.planning_function.trim().toLowerCase()}/a/model.plse#//" type="2"/>`;
+  return `<step ${base} planningService="../../../plse/${bwEscapeName(step.planning_function.trim().toLowerCase())}/a/model.plse#//" type="2"/>`;
 }
 
 /** The sequence as read, with its steps and optionally its description replaced. */

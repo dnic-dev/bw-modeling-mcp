@@ -1,4 +1,4 @@
-import { BwClient, MEDIA_TYPES, createClientFromEnv, freshRead, bwSeg } from '../bw-client.js';
+import { BwClient, MEDIA_TYPES, createClientFromEnv, freshRead, bwSeg, bwEscapeName } from '../bw-client.js';
 import { resolveLogonUser } from './logon_user.js';
 import { cachedPlatform } from '../platform.js';
 import {
@@ -552,7 +552,7 @@ export async function bwCreateInfoObject(
           ` description="${parentDescription}"` +
           ` infoObjectType="CHA"` +
           ` name="${parentUpper}"` +
-          ` ref="../../${parentLower}/a/model.iobj#//"` +
+          ` ref="../../${bwEscapeName(parentLower)}/a/model.iobj#//"` +
           ` dataType="${parentProps.dataType}"` +
           ` length="${parentProps.length}">` +
           `<referencedCharacteristic xsi:type="iobj:ReferencedInfoObject" description=""/>` +
@@ -1181,12 +1181,12 @@ export async function bwUpdateInfoObject(
           attr.timeDependent !== undefined ||
           detail.some(([, value]) => value !== undefined);
         if (existing && existingType === attr.type && !overridden) {
-          attrXmlParts.push(existing.replace(/\bref="[^"]*"/, `ref="${attr.name}.iobj#//"`));
+          attrXmlParts.push(existing.replace(/\bref="[^"]*"/, `ref="${bwEscapeName(attr.name)}.iobj#//"`));
           continue;
         }
         if (existing && existingType === attr.type) {
           // Same attribute, same type: only the properties named change.
-          let patched = existing.replace(/\bref="[^"]*"/, `ref="${attr.name}.iobj#//"`);
+          let patched = existing.replace(/\bref="[^"]*"/, `ref="${bwEscapeName(attr.name)}.iobj#//"`);
           const set = (key: string, value: boolean | undefined) => {
             if (value === undefined) return;
             patched = new RegExp(`\\b${key}="[^"]*"`).test(patched)
@@ -1216,7 +1216,7 @@ export async function bwUpdateInfoObject(
           ` description="${esc(description)}"` +
           ` infoObjectType="${f.objectType}"` +
           ` name="${attr.name}"` +
-          ` ref="../../${attrLower}/a/model.iobj#//"` +
+          ` ref="../../${bwEscapeName(attrLower)}/a/model.iobj#//"` +
           ` shortDescription="${esc(propsOfAttr.label)}"` +
           ` dataType="${propsOfAttr.dataType}"` +
           ` displayInQuery="${attr.displayInQuery ?? true}"` +
@@ -1293,7 +1293,7 @@ export async function bwUpdateInfoObject(
           const text = (got.body.match(/<longDescription>([^<]+)<\/longDescription>/)?.[1] ?? props.label).replace(/"/g, '&quot;');
           elements.push(
             `<compoundParent description="${text}" infoObjectType="${type}" name="${parent}" ` +
-            `ref="../../${parent.toLowerCase()}/a/model.iobj#//" dataType="${props.dataType}" length="${props.length}">` +
+            `ref="../../${bwEscapeName(parent.toLowerCase())}/a/model.iobj#//" dataType="${props.dataType}" length="${props.length}">` +
             `<referencedCharacteristic xsi:type="iobj:ReferencedInfoObject" description=""/></compoundParent>`,
           );
         }

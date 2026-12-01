@@ -1,6 +1,7 @@
 import {
   BwClient,
   MEDIA_TYPES,
+  bwEscapeName,
   bwSeg,
   lockSessionHeader,
 } from '../bw-client.js';
@@ -649,7 +650,7 @@ export async function bwCreatePlanningFunction(
     ` xmlns:bwCore="http://www.sap.com/bw/modeling/BwCore.ecore"` +
     ` xmlns:bwPlanningService="http://www.sap.com/bw/modeling/BwPlanningService.ecore"` +
     ` xmlns:qry="http://www.sap.com/bw/Query.ecore"` +
-    ` alvl="../../../infoprov/a/${alvlUpper}.composite#//" name="${nameUpper}"` +
+    ` alvl="../../../infoprov/a/${bwEscapeName(alvlUpper)}.composite#//" name="${nameUpper}"` +
     ` planningServiceType="../../../plst/${typeUpper}/a/model.plst#//">\n` +
     `  <tlogoProperties adtCore:name="${nameUpper}" adtCore:type="PLSE">\n` +
     `    <adtCore:packageRef adtCore:name="${escapeXmlAttr(pkg)}"/>\n` +
