@@ -1,6 +1,7 @@
 import { BwClient, MEDIA_TYPES, createClientFromEnv, freshRead, bwSeg, bwEscapeName } from '../bw-client.js';
 import { resolveLogonUser } from './logon_user.js';
 import { cachedPlatform } from '../platform.js';
+import { bwXref } from './search.js';
 import {
   applyKeyFigureProperties, applyCharacteristicProperties as applyCharacteristicGeneralProperties, applyAttributeOnly, applyInfoProvider, applyXxlAttributes,
   KEY_FIGURE_PROPERTY_KEYS, CHARACTERISTIC_PROPERTY_KEYS, type KeyFigureProperties, type CharacteristicProperties,
@@ -913,16 +914,49 @@ async function activateInfoObject(nameLower: string, lockHandle: string): Promis
   };
 }
 
-function notActivated(nameUpper: string, outcome: ActivationOutcome): string {
+async function readActiveInfoObject(nameLower: string): Promise<string | undefined> {
+  return createClientFromEnv().get(`/sap/bw/modeling/iobj/${bwSeg(nameLower)}/a`, MEDIA_TYPES['iobj'])
+    .then((r) => r.body, () => undefined);
+}
+
+/** The active document without the values that change on every read or save. */
+export function comparableInfoObject(xml: string): string {
+  return xml.replace(/\s[\w:]*(?:[cC]hangedAt|[cC]hangedBy|[cC]reatedAt|[tT]imestamp|[lL]astChanged)="[^"]*"/g, '');
+}
+
+/**
+ * A refused activation does not always leave the active version alone: BW can activate the
+ * InfoObject itself and then fail on a dependent object, such as the dictionary view of a
+ * CompositeProvider, which leaves that object and its provider inactive. The active version is
+ * therefore read again and compared, and the objects using the InfoObject that are now inactive
+ * are named, so that the answer says what really changed.
+ */
+async function notActivated(client: BwClient, nameUpper: string, outcome: ActivationOutcome, activeBefore: string | undefined): Promise<string> {
+  const activeAfter = await readActiveInfoObject(nameUpper.toLowerCase());
+  const changed = activeBefore !== undefined && activeAfter !== undefined &&
+    comparableInfoObject(activeBefore) !== comparableInfoObject(activeAfter);
+  const inactiveUsers = changed
+    ? (await bwXref(client, 'IOBJ', nameUpper).catch(() => ''))
+      .split('\n')
+      .map((line) => line.match(/^\s*\d+\.\s+(\S+)\s+\(([A-Z]+)\)\s+—\s+inactive\b/))
+      .filter((m): m is RegExpMatchArray => m !== null)
+      .map((m) => `${m[1]} (${m[2]})`)
+    : [];
+  const errors = outcome.messages.join(' ') || 'the activation reported an error.';
   return JSON.stringify({
     success: false,
     name: nameUpper,
     saved: true,
-    activated: false,
+    activated: changed,
     messages: outcome.messages,
-    message:
-      `InfoObject '${nameUpper}' was saved but not activated: ${outcome.messages.join(' ') || 'the activation reported an error.'} ` +
-      'The active version is unchanged; the inactive version holds the change. Correct it with another call.',
+    ...(inactiveUsers.length > 0 ? { inactive_dependents: inactiveUsers } : {}),
+    message: changed
+      ? `InfoObject '${nameUpper}' was activated, but the activation failed on an object using it: ${errors} ` +
+        (inactiveUsers.length > 0
+          ? `These objects using it are now inactive and need to be activated again: ${inactiveUsers.join(', ')}.`
+          : 'Check the objects using it; some may have become inactive.')
+      : `InfoObject '${nameUpper}' was saved but not activated: ${errors} ` +
+        'The active version is unchanged; the inactive version holds the change. Correct it with another call.',
   });
 }
 
@@ -986,6 +1020,7 @@ export async function bwUpdateInfoObject(
     const getResult = await freshClient.get(`/sap/bw/modeling/iobj/${bwSeg(nameLower)}/m`, MEDIA_TYPES['iobj']);
     const timestamp = getResult.headers['timestamp'] ?? getResult.headers['TIMESTAMP'];
     let xml = getResult.body;
+    const activeBefore = await readActiveInfoObject(nameLower);
 
     // ── KYF fast path: only patch fixedUnit / fixedCurrency / description ─────
     const isKyf = /<infoObjectType>KYF<\/infoObjectType>/.test(xml);
@@ -1049,7 +1084,7 @@ export async function bwUpdateInfoObject(
       keyFigure.changes.push(...onlyAttribute.changes);
       await freshClient.put('iobj', nameLower, lockHandle, xml, timestamp, args.transport);
       const outcome = await activateInfoObject(nameLower, lockHandle);
-      if (!outcome.ok) return notActivated(nameUpper, outcome);
+      if (!outcome.ok) return notActivated(client, nameUpper, outcome, activeBefore);
       return JSON.stringify({
         success: true,
         name: nameUpper,
@@ -1343,7 +1378,7 @@ export async function bwUpdateInfoObject(
       outcome = await activateInfoObject(nameLower, lockHandle);
       if (outcome.ok) notes.push('The activation took two runs, as BW rebuilt the master data tables for the new compounding.');
     }
-    if (!outcome.ok) return notActivated(nameUpper, outcome);
+    if (!outcome.ok) return notActivated(client, nameUpper, outcome, activeBefore);
 
     // BW derives the output length for some data types, so the stored one is reported.
     if (args.output_length !== undefined) {
