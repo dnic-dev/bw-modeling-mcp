@@ -1204,7 +1204,7 @@ const TOOL_DEFINITIONS = [
       name: 'bw_update_infoobject',
       description:
         'Update an InfoObject. Characteristic: description, data type, length, conversion routine, compounding, the lower case, high cardinality, authorization and attribute-only switches, display and filter value settings, master data, text and hierarchy properties, the attribute list and the XXL attributes. ' +
-        'Key Figure: aggregation, exception aggregation with its reference characteristic, data type, high precision, decimal places and scaling, unit or currency. Only what is passed changes; a value that does not apply to the InfoObject is refused before anything is written. ' +
+        'Key Figure: key figure type (e.g. number to amount), aggregation, exception aggregation with its reference characteristic, data type, high precision, decimal places and scaling, unit or currency. Only what is passed changes; a value that does not apply to the InfoObject is refused before anything is written. ' +
         'Supplying attributes replaces all existing ones (pass an empty array to remove all); omitting them leaves the list untouched. ' +
         'An attribute can be any characteristic, time characteristic, unit or key figure; the compounding parents of an attribute and the unit InfoObject of a key figure attribute come along and are reported. ' +
         'Also supports Key Figure (KYF) updates: set fixed_unit or fixed_currency, or unit_currency_infoobject to take the unit/currency from a unit characteristic. ' +
@@ -1235,11 +1235,11 @@ const TOOL_DEFINITIONS = [
           },
           fixed_unit: {
             type: 'string',
-            description: 'Key figure: Fixed unit of measure (e.g. "KWH", "M3"). Sets fixedUnit on a QUAN key figure.',
+            description: 'Key figure: Fixed unit of measure (e.g. "KWH", "M3"). Quantity key figures only; with key_figure_type "quantity" for any other key figure.',
           },
           fixed_currency: {
             type: 'string',
-            description: 'Key figure: Fixed currency (e.g. "EUR"). Sets fixedCurrency on a CURR key figure.',
+            description: 'Key figure: Fixed currency (e.g. "EUR"). Amount key figures only; with key_figure_type "amount" for any other key figure.',
           },
           unit_currency_infoobject: {
             type: 'string',
@@ -1276,6 +1276,15 @@ const TOOL_DEFINITIONS = [
           data_type: {
             type: 'string',
             description: 'Data type. CHA: CHAR, NUMC, DATS, TIMS and the other characteristic types. KYF: one of the two types of its key figure type (amount CURR/FLTP, quantity QUAN/FLTP, number DEC/FLTP, integer INT4/INT8, date DEC/DATS, time DEC/TIMS). Whether existing data allows the change is decided by the activation.',
+          },
+          key_figure_type: {
+            type: 'string',
+            enum: ['amount', 'quantity', 'number', 'integer', 'date', 'time'],
+            description:
+              'Key figure: Changes the key figure type. The data type follows (amount CURR, quantity QUAN, number DEC, integer INT4, date DATS, time TIMS) unless data_type is passed; FLTP stays FLTP where the new type has it. ' +
+              'A fixed currency or unit is dropped, as is the unit characteristic when the new type is neither amount nor quantity. ' +
+              'Changing to amount needs fixed_currency or unit_currency_infoobject in the same call, to quantity fixed_unit or unit_currency_infoobject; date and time need aggregation MIN or MAX. ' +
+              'Whether existing data allows the change is decided by the activation.',
           },
           length: { type: 'number', description: 'Characteristic: Length, 1 to 250. The output length follows a longer length.' },
           output_length: { type: 'number', description: 'Characteristic: Output length, 0 to 250. BW derives it for some data types; the answer says when it kept another value.' },
@@ -8323,6 +8332,7 @@ async function handleToolCall(
           decimal_places: args?.decimal_places as number | 'default' | undefined,
           display_scaling: args?.display_scaling as number | 'default' | undefined,
           data_type: args?.data_type as string | undefined,
+          key_figure_type: args?.key_figure_type as string | undefined,
           high_precision: args?.high_precision as boolean | undefined,
           length: args?.length as number | undefined,
           output_length: args?.output_length as number | undefined,

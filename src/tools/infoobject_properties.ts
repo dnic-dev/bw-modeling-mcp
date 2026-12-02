@@ -14,11 +14,13 @@ export interface KeyFigureProperties {
   display_scaling?: number | 'default';
   data_type?: string;
   high_precision?: boolean;
+  /** amount, quantity, number, integer, date or time (or AMO, QUA, NUM, INT, DAT, TIM). */
+  key_figure_type?: string;
 }
 
 export const KEY_FIGURE_PROPERTY_KEYS: ReadonlyArray<keyof KeyFigureProperties> = [
   'aggregation', 'exception_aggregation', 'exception_aggregation_reference', 'decimal_places',
-  'display_scaling', 'data_type', 'high_precision',
+  'display_scaling', 'data_type', 'high_precision', 'key_figure_type',
 ];
 
 /** The standard aggregations of a key figure, by key figure type and data type. */
@@ -40,6 +42,24 @@ const KEY_FIGURE_DATA_TYPES: Record<string, string[]> = {
   INT: ['INT4', 'INT8'],
   TIM: ['DEC', 'TIMS'],
 };
+
+/** The data type a key figure gets when it changes to a type its current data type does not fit. */
+const DEFAULT_KEY_FIGURE_DATA_TYPE: Record<string, string> = {
+  AMO: 'CURR', NUM: 'DEC', DAT: 'DATS', QUA: 'QUAN', INT: 'INT4', TIM: 'TIMS',
+};
+
+const KEY_FIGURE_TYPE_NAMES: Record<string, string> = {
+  AMOUNT: 'AMO', QUANTITY: 'QUA', NUMBER: 'NUM', INTEGER: 'INT', DATE: 'DAT', TIME: 'TIM',
+};
+
+export function normalizeKeyFigureType(value: string): string {
+  const v = value.trim().toUpperCase();
+  const type = KEY_FIGURE_TYPE_NAMES[v] ?? v;
+  if (!KEY_FIGURE_DATA_TYPES[type]) {
+    throw new Error(`Unknown key figure type ${value}. Valid values: amount, quantity, number, integer, date, time.`);
+  }
+  return type;
+}
 
 const HIGH_PRECISION_DATA_TYPES = ['CURR', 'QUAN', 'DEC'];
 
@@ -100,8 +120,44 @@ function digitSetting(value: number | 'default', what: string): string | undefin
 export function applyKeyFigureProperties(xml: string, args: KeyFigureProperties): { xml: string; changes: string[] } {
   let out = xml;
   const changes: string[] = [];
-  const type = rootAttribute(out, 'keyfigureType') ?? '';
+  let type = rootAttribute(out, 'keyfigureType') ?? '';
   let dataType = elementText(out, 'dataType') ?? '';
+
+  if (args.key_figure_type !== undefined) {
+    const wanted = normalizeKeyFigureType(args.key_figure_type);
+    if (wanted !== type) {
+      const allowed = KEY_FIGURE_DATA_TYPES[wanted];
+      const target = args.data_type?.trim().toUpperCase()
+        ?? (dataType === 'FLTP' && allowed.includes('FLTP') ? 'FLTP' : DEFAULT_KEY_FIGURE_DATA_TYPE[wanted]);
+      if (!allowed.includes(target)) {
+        throw new Error(`A key figure of type ${wanted} has the data type ${allowed.join(' or ')}, not ${target}.`);
+      }
+      const dateOrTimeNow = (wanted === 'DAT' && target === 'DATS') || (wanted === 'TIM' && target === 'TIMS');
+      const aggregationNow = (args.aggregation ?? elementText(out, 'aggregationType') ?? 'SUM').trim().toUpperCase();
+      if (dateOrTimeNow && !DATE_TIME_AGGREGATIONS.includes(aggregationNow)) {
+        throw new Error(`A date or time key figure aggregates with MIN or MAX only; pass aggregation with the type change (now ${aggregationNow}).`);
+      }
+      // The modeling tools drop a fixed currency or unit on every type change, and the unit
+      // characteristic when the new type is neither an amount nor a quantity.
+      out = setRootAttribute(out, 'keyfigureType', wanted);
+      out = setElement(out, 'semantics', wanted === 'INT' ? target : wanted, ['highPrecision', 'aggregationType']);
+      out = removeElement(removeElement(out, 'fixedCurrency'), 'fixedUnit');
+      if (wanted !== 'AMO' && wanted !== 'QUA') {
+        out = out.replace(/<unitCurrencyInfoObjectRef\b[^>]*?(?:\/>|>[\s\S]*?<\/unitCurrencyInfoObjectRef>)/, '<unitCurrencyInfoObjectRef infoObjectType="CHA"/>');
+      }
+      changes.push(`key figure type ${type} → ${wanted}`);
+      type = wanted;
+      if (target !== dataType) {
+        out = setRootAttribute(setElement(out, 'dataType', target, ['longDescription']), 'objectSpecificDataType', target);
+        changes.push(`data type ${dataType} → ${target}`);
+        dataType = target;
+      }
+      if (!HIGH_PRECISION_DATA_TYPES.includes(target) && elementText(out, 'highPrecision') === 'true' && args.high_precision === undefined) {
+        out = setElement(out, 'highPrecision', 'false', ['aggregationType']);
+        changes.push('high precision off (not available for this data type)');
+      }
+    }
+  }
 
   if (args.data_type !== undefined) {
     const wanted = args.data_type.trim().toUpperCase();

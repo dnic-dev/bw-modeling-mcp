@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **The type of an existing key figure can be changed** — `bw_update_infoobject` takes `key_figure_type` (`amount`, `quantity`, `number`, `integer`, `date`, `time`) and changes the type of a key figure, for example a number into an amount, without deleting and recreating it. The data type follows the new type (amount CURR, quantity QUAN, number DEC, integer INT4, date DATS, time TIMS) unless `data_type` is passed; FLTP stays FLTP where the new type has it. As in the modeling tools, a fixed currency or unit is dropped on every type change, and the unit characteristic when the new type is neither an amount nor a quantity. A change to an amount needs `fixed_currency` or `unit_currency_infoobject` in the same call, a change to a quantity `fixed_unit` or `unit_currency_infoobject`, and a change to a date or time key figure an aggregation of MIN or MAX. Whether existing data allows the change is decided by the activation, whose messages are passed on. Verified on BW/4HANA: number to amount with a fixed currency, amount to quantity with a fixed unit, and back to number, each activated and read back.
+
+### Fixed
+
+- **A fixed currency or unit that does not fit the key figure is refused** — `fixed_currency` on a key figure that is not an amount, or `fixed_unit` on one that is not a quantity, was written and then silently dropped by the backend, and the call reported success. Such a call is now refused before anything is written, with the hint to change the key figure type in the same call; `unit_currency_infoobject` likewise applies to amounts and quantities only. The answer of an update now also lists the currency, unit or unit characteristic it set.
+
 ## [2.2.0] — 2026-12-01
 
 ### Added

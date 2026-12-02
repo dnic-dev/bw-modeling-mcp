@@ -998,6 +998,30 @@ export async function bwUpdateInfoObject(
       if (args.description) {
         xml = patchDescriptionInLogonLanguage(xml, args.description);
       }
+      const characteristicProps: string[] = CHARACTERISTIC_PROPERTY_KEYS.filter((key) => args[key] !== undefined);
+      if (args.xxl_attributes !== undefined) characteristicProps.push('xxl_attributes');
+      if (characteristicProps.length > 0) {
+        throw new Error(`InfoObject '${nameUpper}' is a Key Figure — ${characteristicProps.join(', ')} appl${characteristicProps.length === 1 ? 'ies' : 'y'} to Characteristics (CHA) only.`);
+      }
+      const keyFigure = applyKeyFigureProperties(xml, args);
+      xml = keyFigure.xml;
+      const finalType = /<iobj:infoObject\b[^>]*\skeyfigureType="([^"]*)"/.exec(xml)?.[1] ?? '';
+      const typeChanged = keyFigure.changes.some((c) => c.startsWith('key figure type'));
+      if (args.fixed_currency && finalType !== 'AMO') {
+        throw new Error(`fixed_currency applies to amount key figures; '${nameUpper}' has the type ${finalType}. Pass key_figure_type "amount" to change it.`);
+      }
+      if (args.fixed_unit && finalType !== 'QUA') {
+        throw new Error(`fixed_unit applies to quantity key figures; '${nameUpper}' has the type ${finalType}. Pass key_figure_type "quantity" to change it.`);
+      }
+      if (args.unit_currency_infoobject && finalType !== 'AMO' && finalType !== 'QUA') {
+        throw new Error(`unit_currency_infoobject applies to amount and quantity key figures; '${nameUpper}' has the type ${finalType}.`);
+      }
+      if (typeChanged && (finalType === 'AMO' || finalType === 'QUA') && !args.fixed_currency && !args.fixed_unit && !args.unit_currency_infoobject) {
+        throw new Error(
+          `An ${finalType === 'AMO' ? 'amount' : 'quantity'} key figure needs its ${finalType === 'AMO' ? 'currency' : 'unit'}: pass ` +
+          `${finalType === 'AMO' ? 'fixed_currency' : 'fixed_unit'} or unit_currency_infoobject with the type change.`,
+        );
+      }
       if (args.fixed_unit) {
         const unit = args.fixed_unit.toUpperCase();
         if (/<fixedUnit>/.test(xml)) {
@@ -1017,13 +1041,10 @@ export async function bwUpdateInfoObject(
       if (args.unit_currency_infoobject) {
         xml = setUnitCurrencyReference(xml, args.unit_currency_infoobject);
       }
-      const characteristicProps: string[] = CHARACTERISTIC_PROPERTY_KEYS.filter((key) => args[key] !== undefined);
-      if (args.xxl_attributes !== undefined) characteristicProps.push('xxl_attributes');
-      if (characteristicProps.length > 0) {
-        throw new Error(`InfoObject '${nameUpper}' is a Key Figure — ${characteristicProps.join(', ')} appl${characteristicProps.length === 1 ? 'ies' : 'y'} to Characteristics (CHA) only.`);
-      }
-      const keyFigure = applyKeyFigureProperties(xml, args);
-      const onlyAttribute = applyAttributeOnly(keyFigure.xml, args.attribute_only);
+      if (args.fixed_currency) keyFigure.changes.push(`fixed currency ${args.fixed_currency.toUpperCase()}`);
+      if (args.fixed_unit) keyFigure.changes.push(`fixed unit ${args.fixed_unit.toUpperCase()}`);
+      if (args.unit_currency_infoobject) keyFigure.changes.push(`unit/currency from ${args.unit_currency_infoobject.toUpperCase()}`);
+      const onlyAttribute = applyAttributeOnly(xml, args.attribute_only);
       xml = onlyAttribute.xml;
       keyFigure.changes.push(...onlyAttribute.changes);
       await freshClient.put('iobj', nameLower, lockHandle, xml, timestamp, args.transport);
