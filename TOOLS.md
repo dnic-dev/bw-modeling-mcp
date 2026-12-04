@@ -841,6 +841,6 @@ Run the activation checks of one BW object without activating it, as "Check" in 
 Release a lock on a BW object without activating (discard changes).
 
 ### `bw_delete`
-Delete a BW object. Works for aDSO, InfoObject, InfoArea, and other types, including planning sequences (`plsq`), planning filters (`filter`) and conversion types (`ctrt`, `uomt`); a filter still used by a planning sequence is refused with the sequence named. The lock is released also when the delete is refused.
+Delete a BW object. Works for aDSO, InfoObject, InfoArea, and other types, including planning sequences (`plsq`), planning filters (`filter`) and conversion types (`ctrt`, `uomt`); a filter still used by a planning sequence is refused with the sequence named. The lock is released also when the delete is refused. A variable is deleted with `object_type: "variable"`; one named under `query` or `elem` is recognised and deleted the same way, so its name can be used again.
 
 ---

@@ -1932,6 +1932,7 @@ const TOOL_DEFINITIONS = [
         'Sequence: lock (with /m) → DELETE → unlock. No activation needed — deletion is immediate. ' +
         'Queries (object_type "query", alias "elem") use a dedicated delete sequence; deleting a query ' +
         'does NOT delete the reusable components (variables, CKFs, RKFs) it references — only the query itself. ' +
+        'A variable is deleted with object_type "variable"; a variable named under "query" or "elem" is recognised and deleted the same way. ' +
         'Planning sequences ("plsq"), planning filters ("filter") and conversion types ("ctrt", "uomt") are ' +
         'deleted on their active path; a filter still used by a sequence is refused with the sequence named. ' +
         'Dependency note: delete aDSOs before their InfoObjects, not the other way around.',
@@ -1940,7 +1941,7 @@ const TOOL_DEFINITIONS = [
         properties: {
           object_type: {
             type: 'string',
-            description: 'BW object type: adso, iobj, trfn, dtpa, query (alias elem), etc.',
+            description: 'BW object type: adso, iobj, trfn, dtpa, query (alias elem), variable, etc.',
           },
           object_name: {
             type: 'string',

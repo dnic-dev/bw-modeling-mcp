@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- **A deleted variable no longer blocks its name** — `bw_delete` removed a variable through the query resource, which left the variable's own record behind: a variable created later under the same name was saved as consistent but could not be read (`HTTP 500`, component could not be opened). Variables are now deleted through the variable resource, with `object_type: "variable"` or, recognised automatically, under `query` / `elem`. Records left behind by earlier deletions stay until they are repaired in the backend. Verified on BW/4HANA and SAP BW 7.5.
 - **The upper bound of an interval in a member restriction is shown** — `bw_get_query` printed an interval on a structure member with its lower bound only.
 
 - **A period in a query filter is shown as written** — `bw_get_query` printed an element value that reads as a number, such as the month `01.2020`, as that number (`1.202`). Values are now shown as the query stores them.

@@ -1,5 +1,5 @@
 import { BwClient, MEDIA_TYPES, bwSeg, bwSegUpper, lockSessionHeader } from '../bw-client.js';
-import { queryAccept, queryWriteMediaType } from './query.js';
+import { queryAccept, queryWriteMediaType, variableAccept, variableWriteMediaType } from './query.js';
 import { bwDeleteConversionType } from './conversion_type.js';
 
 function parseAtomTitles(xml: string): string[] {
@@ -100,6 +100,55 @@ async function bwDeleteQuery(
   }
 }
 
+/**
+ * Whether the component of that name is a variable. The variable resource serves every query
+ * component, so the type of the main component decides.
+ */
+async function isVariable(client: BwClient, objectName: string): Promise<boolean> {
+  try {
+    const body = (await client.get(`/sap/bw/modeling/variable/${bwSeg(objectName.toLowerCase())}/a`, variableAccept())).body;
+    return /<Qry:mainComponent\b[^>]*xsi:type="Qry:Variable"/.test(body);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Delete a variable through its own resource. The query resource deletes one as well, but
+ * leaves its variable record behind, and a variable created later under the same name can
+ * then no longer be opened.
+ */
+async function bwDeleteVariable(client: BwClient, objectName: string): Promise<string> {
+  const nameUpper = objectName.toUpperCase();
+  const lowerPath = `/sap/bw/modeling/variable/${bwSeg(objectName.toLowerCase())}/a`;
+  const lock = await client.rawPost(`${lowerPath}?action=lock`, '', {
+    activity_context: 'DELE',
+    Accept: variableAccept(),
+    'x-csrf-token': await client.getCsrfToken(),
+    ...lockSessionHeader(),
+  });
+  const handle = lock.body.match(/<LOCK_HANDLE>([^<]+)<\/LOCK_HANDLE>/)?.[1];
+  if (!handle) throw new Error(`No <LOCK_HANDLE> in variable delete lock response:\n${lock.body}`);
+  let body: string;
+  try {
+    body = (
+      await client.rawDelete(`/sap/bw/modeling/variable/${bwSegUpper(nameUpper)}/A?lockHandle=${handle}`, {
+        Accept: variableAccept(),
+        'Content-Type': `application/xml, ${variableWriteMediaType()}`,
+      })
+    ).body;
+  } finally {
+    await client
+      .rawPost(`${lowerPath}?action=unlock`, '', { Accept: variableAccept(), 'x-csrf-token': await client.getCsrfToken() })
+      .catch(() => {/* ignore */});
+  }
+  const errors = [...body.matchAll(/<atom:entry>([\s\S]*?)<\/atom:entry>/g)]
+    .filter((m) => /messageType="Error"/.test(m[1]))
+    .map((m) => m[1].match(/<atom:title[^>]*>([\s\S]*?)<\/atom:title>/)?.[1]?.trim() ?? '(no title)');
+  if (errors.length > 0) throw new Error(`Variable deletion reported errors: ${errors.join('; ')}`);
+  return JSON.stringify({ success: true, object_type: 'VARIABLE', object_name: nameUpper, messages: parseAtomTitles(body) });
+}
+
 const ACTIVE_PATH_ACCEPT: Record<string, string> = {
   plsq: 'application/vnd.sap.bw.modeling.plsq-v1_0_0+xml',
   filter: 'application/vnd.sap.bw.modeling.filter-v1_8_0+xml, application/vnd.sap.bw.modeling.filter-v1_9_0+xml',
@@ -144,8 +193,11 @@ export async function bwDelete(
 ): Promise<string> {
   const typeLower = objectType.toLowerCase();
 
+  if (typeLower === 'variable') return bwDeleteVariable(client, objectName);
+
   // Queries (TLOGO ELEM) need a dedicated delete sequence.
   if (typeLower === 'query' || typeLower === 'elem') {
+    if (await isVariable(client, objectName)) return bwDeleteVariable(client, objectName);
     return bwDeleteQuery(client, objectType, objectName);
   }
 
