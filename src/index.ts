@@ -3153,7 +3153,7 @@ const TOOL_DEFINITIONS = [
           processing_type: {
             type: 'string',
             enum: ['UserEntry', 'CustomerExit', 'Authorization', 'ReplacementPath'],
-            description: 'How the variable is filled: UserEntry (manual entry by the user, the default), CustomerExit (filled by the exit), Authorization, or ReplacementPath. Replacement path is limited to the current-member variant, which needs no donor object; replacement from a query result is not supported.',
+            description: 'How the variable is filled: UserEntry (manual entry by the user, the default), CustomerExit (filled by the exit), Authorization, or ReplacementPath. A characteristic value variable by replacement path either takes the value of another variable (replacement_variable) or, without one, is the current-member variant; replacement from a query result is not supported.',
           },
           variable_type: {
             type: 'string',
@@ -3163,24 +3163,24 @@ const TOOL_DEFINITIONS = [
           replacement_type: {
             type: 'string',
             enum: ['Key', 'ExternalCharacteristic', 'Name'],
-            description: 'Text variables by replacement path only: what the text shows of the characteristic value — the key (default), the external key, or its text (Name).',
+            description: 'Text variables by replacement path, and characteristic value variables replaced from a variable: what is taken of the characteristic value — the key (default), the external key, or its text (Name).',
           },
           replacement_interval: {
             type: 'string',
             enum: ['FromValue', 'ToValue', 'Difference'],
-            description: 'Text variables by replacement path only: for a range, the lower bound (default), the upper bound, or the difference.',
+            description: 'With replacement_type: for a range, the lower bound (default), the upper bound, or the difference.',
           },
           offset_start: {
             type: 'number',
-            description: 'Text variables by replacement path only: first character of the value shown, counted from 0 (default 0).',
+            description: 'With replacement_type: first character of the value taken, counted from 0 (default 0).',
           },
           offset_length: {
             type: 'number',
-            description: 'Text variables by replacement path only: number of characters shown; 0 (default) shows the rest.',
+            description: 'With replacement_type: number of characters taken; 0 (default) takes the rest.',
           },
           replacement_variable: {
             type: 'string',
-            description: 'Text variables by replacement path only: a characteristic value variable on the same characteristic (iobj_name) to read the value from, instead of the characteristic itself (e.g. "VAR_NAME").',
+            description: 'The characteristic value variable to read the value from (e.g. "VAR_NAME"). On a text variable by replacement path it must sit on the same characteristic (iobj_name) and replaces the characteristic as the source. On a characteristic value variable with processing_type ReplacementPath it can sit on any characteristic; the new variable then represents a single value and is not ready for input.',
           },
           dimension: {
             type: 'string',

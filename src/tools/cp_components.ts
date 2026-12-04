@@ -591,7 +591,7 @@ export async function bwGetVariable(
       ready_for_input: mainComp['@_readyForInput'] === 'true' || mainComp['@_readyForInput'] === true,
       reusable: mainComp['@_reusable'] === 'true' || mainComp['@_reusable'] === true,
       ...(replacementPathType ? { replacement_path: replacementPathType } : {}),
-      ...(variableType === 'Text' && replacementPathType
+      ...(replacementPathType && (variableType === 'Text' || replacementPath?.['@_name'])
         ? {
             replacement_interval: (replacementPath?.['@_interval'] as string) ?? '',
             offset_start: Number(replacementPath?.['@_offsetStart'] ?? 0),

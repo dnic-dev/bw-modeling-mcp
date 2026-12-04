@@ -321,12 +321,42 @@ function refuseFields(args: CreateVariableArgs, fields: readonly (keyof CreateVa
 function validateCharacteristicArgs(args: CreateVariableArgs): void {
   if (!args.iobj_name) throw new Error('iobj_name is required for a characteristic variable.');
   refuseFields(args, FORMULA_FIELDS, 'formula variables only (variable_type "Formula")');
-  refuseFields(args, TEXT_FIELDS, 'text variables only (variable_type "Text")');
+  if (replacesFromVariable(args)) {
+    if (args.represents && args.represents !== 'SingleValue') {
+      throw new Error('A variable replaced from another variable always represents a single value.');
+    }
+    if (args.ready_for_input) throw new Error('A variable replaced from another variable cannot be ready for input.');
+    if (args.default_values && args.default_values.length > 0) {
+      throw new Error('A variable replaced from another variable takes no default values.');
+    }
+    checkReplacementFields(args);
+  } else {
+    refuseFields(args, TEXT_FIELDS, 'text variables, and characteristic value variables replaced from a variable (processing_type "ReplacementPath" with replacement_variable)');
+  }
   if (args.default_values !== undefined) {
     if ((args.variable_type ?? 'CharacteristicValue') !== 'CharacteristicValue') {
       throw new Error('default_values applies to characteristic value variables; a hierarchy or hierarchy node variable takes none here.');
     }
     checkDefaultValues(args.represents ?? 'Interval', args.default_values);
+  }
+}
+
+/** A characteristic value variable that takes its value from another variable. */
+function replacesFromVariable(args: CreateVariableArgs): boolean {
+  return (args.variable_type ?? 'CharacteristicValue') === 'CharacteristicValue' &&
+    args.processing_type === 'ReplacementPath' && Boolean(args.replacement_variable);
+}
+
+function checkReplacementFields(args: CreateVariableArgs): void {
+  if (args.replacement_type && !(TEXT_REPLACEMENT_TYPES as readonly string[]).includes(args.replacement_type)) {
+    throw new Error(`replacement_type must be one of ${TEXT_REPLACEMENT_TYPES.join(', ')}.`);
+  }
+  if (args.replacement_interval && !(TEXT_REPLACEMENT_INTERVALS as readonly string[]).includes(args.replacement_interval)) {
+    throw new Error(`replacement_interval must be one of ${TEXT_REPLACEMENT_INTERVALS.join(', ')}.`);
+  }
+  for (const field of ['offset_start', 'offset_length'] as const) {
+    const v = args[field];
+    if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 9999)) throw new Error(`${field} must be a whole number from 0 to 9999.`);
   }
 }
 
@@ -349,16 +379,7 @@ export function validateTextArgs(args: CreateVariableArgs): void {
     if (!args.iobj_name) throw new Error('A text variable by replacement path needs iobj_name: the characteristic whose value it shows.');
     // Saved as consistent, but the query generator then refuses every query using it.
     if (args.ready_for_input) throw new Error('A text variable by replacement path cannot be ready for input.');
-    if (args.replacement_type && !(TEXT_REPLACEMENT_TYPES as readonly string[]).includes(args.replacement_type)) {
-      throw new Error(`replacement_type must be one of ${TEXT_REPLACEMENT_TYPES.join(', ')}.`);
-    }
-    if (args.replacement_interval && !(TEXT_REPLACEMENT_INTERVALS as readonly string[]).includes(args.replacement_interval)) {
-      throw new Error(`replacement_interval must be one of ${TEXT_REPLACEMENT_INTERVALS.join(', ')}.`);
-    }
-    for (const field of ['offset_start', 'offset_length'] as const) {
-      const v = args[field];
-      if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 9999)) throw new Error(`${field} must be a whole number from 0 to 9999.`);
-    }
+    checkReplacementFields(args);
   } else {
     if (args.iobj_name && args.iobj_name.toUpperCase() !== TEXT_IOBJ) {
       throw new Error(`A text variable filled by ${procType} is not defined on a characteristic: leave iobj_name out.`);
@@ -388,8 +409,11 @@ export function textReplacementPathXml(args: CreateVariableArgs, source?: Source
     ` calculateBeforeNonCum="false" interval="${args.replacement_interval ?? 'FromValue'}"${from}/>`;
 }
 
-/** The characteristic variable a text variable reads its value from; it must sit on the same characteristic. */
-async function resolveSourceVariable(client: BwClient, name: string, iobjName: string): Promise<SourceVariable> {
+/**
+ * The characteristic variable another variable reads its value from. For a text variable it
+ * must sit on the same characteristic; a characteristic value variable can read from any.
+ */
+async function resolveSourceVariable(client: BwClient, name: string, iobjName?: string): Promise<SourceVariable> {
   const nameUpper = name.toUpperCase();
   const exist = await client.rawGet(
     `/sap/bw/modeling/queryint?action=compexist&compid=${name.toLowerCase()}&type=VAR`,
@@ -403,9 +427,9 @@ async function resolveSourceVariable(client: BwClient, name: string, iobjName: s
   const type = body.match(/<Qry:type>([^<]*)<\/Qry:type>\s*<Qry:procType>/)?.[1] ?? '';
   if (!id) throw new Error(`Variable '${nameUpper}' has no id.`);
   if (type && type !== 'CharacteristicValue') {
-    throw new Error(`Variable '${nameUpper}' is a ${type} variable; a text variable reads its value from a characteristic value variable.`);
+    throw new Error(`Variable '${nameUpper}' is a ${type} variable; the value is read from a characteristic value variable.`);
   }
-  if (iobj.toUpperCase() !== iobjName) {
+  if (iobjName !== undefined && iobj.toUpperCase() !== iobjName) {
     throw new Error(`Variable '${nameUpper}' is on ${iobj || 'no characteristic'}, not on ${iobjName}.`);
   }
   const description = body.match(/<Qry:description\b[^>]*\bvalue="([^"]*)"/)?.[1] ?? '';
@@ -506,9 +530,10 @@ export async function bwCreateVariable(
       : args.iobj_name!.toUpperCase();
   const pkg = args.package ?? args.development_class ?? '$TMP';
   const transport = args.transport?.toUpperCase();
-  const readyForInput = args.ready_for_input ?? (isText ? procType === 'UserEntry' : true);
+  const fromVariable = !isFormula && !isText && replacesFromVariable(args);
+  const readyForInput = args.ready_for_input ?? (isText ? procType === 'UserEntry' : !fromVariable);
   const reusable = args.reusable ?? true;
-  const represents = isFormula || isText ? 'SingleValue' : args.represents ?? 'Interval';
+  const represents = isFormula || isText || fromVariable ? 'SingleValue' : args.represents ?? 'Interval';
   const inputType = args.input_type ?? 'Optional';
   const dimension = isFormula ? args.dimension ?? 'Number' : 'Blank';
   // Formula variables carry the hint Eclipse writes (Constant / 5) and attribute 1ATTRKEY; with
@@ -524,9 +549,13 @@ export async function bwCreateVariable(
       : undefined;
   // Only the current-member variant is supported; it needs no donor object.
   const sourceVariable =
-    isText && args.replacement_variable ? await resolveSourceVariable(client, args.replacement_variable, iobjName) : undefined;
+    isText && args.replacement_variable
+      ? await resolveSourceVariable(client, args.replacement_variable, iobjName)
+      : fromVariable
+        ? await resolveSourceVariable(client, args.replacement_variable!)
+        : undefined;
   const replacementPathXml =
-    isText && procType === 'ReplacementPath'
+    (isText && procType === 'ReplacementPath') || fromVariable
       ? textReplacementPathXml(args, sourceVariable)
       : procType === 'ReplacementPath'
       ? '<Qry:replacementPath type="CurrentMember" asBoolean="false" offsetStart="0000"' +
@@ -673,7 +702,7 @@ export async function bwCreateVariable(
       ...storedDefaults,
       ...(isFormula && args.currency ? { currency: args.currency.toUpperCase() } : {}),
       ...(isFormula && args.unit ? { unit: args.unit.toUpperCase() } : {}),
-      ...(isText && procType === 'ReplacementPath'
+      ...((isText && procType === 'ReplacementPath') || fromVariable
         ? {
             replacement_type: args.replacement_type ?? 'Key',
             replacement_interval: args.replacement_interval ?? 'FromValue',
