@@ -4483,8 +4483,9 @@ const TOOL_DEFINITIONS = [
         'Set the display and access properties of the characteristics in an existing BW Query - the ' +
         'per-characteristic settings of the rows, columns, and free-characteristics areas: the query-specific ' +
         'description of the characteristic, display of result ' +
-        'rows, display as key/text, access type for result values (read mode), sorting, cumulation, display ' +
-        'level, and the hierarchy assignment with its display options. Pass "*" as infoobject to apply one ' +
+        'rows, display as key/text, access type for result values, filter value selection, refresh of ' +
+        'variables, sorting, cumulation, display level, and the hierarchy assignment (fixed or from ' +
+        'variables) with its display options. Pass "*" as infoobject to apply one ' +
         'set of properties to every characteristic in the layout. Every property also accepts "default", ' +
         'which drops the explicit value and falls back to the InfoObject/query default. All specs are ' +
         'applied in a single save. Characteristics must already be in the layout - add them with ' +
@@ -4536,8 +4537,23 @@ const TOOL_DEFINITIONS = [
                 },
                 access_type: {
                   type: 'string',
-                  enum: ['masterdata', 'characteristicRelations', 'factdata', 'dimensiondata', 'default'],
-                  description: 'Access type for result values (read mode): master data table, characteristic relationships, values posted in the InfoProvider, or posted values.',
+                  enum: ['masterdata', 'characteristicRelations', 'dimensiondata', 'default'],
+                  description: 'Access type for result values: all values of the master data table, the values the characteristic relationships allow, or posted values only.',
+                },
+                filter_value_selection: {
+                  type: 'string',
+                  enum: ['factdata', 'masterdata', 'characteristicRelations', 'dimensiondata', 'default'],
+                  description: 'Where the values offered for filtering come from while the query runs: only the values in the InfoProvider, the master data table, the characteristic relationships, or only the values posted for the navigation.',
+                },
+                refresh_variables: {
+                  type: 'string',
+                  enum: ['dynamically', 'asDesigned', 'default'],
+                  description: 'Whether the variables on the characteristic are refreshed dynamically or stay as designed.',
+                },
+                new_lines_value_help: {
+                  type: 'string',
+                  enum: ['masterdata', 'characteristicRelations', 'default'],
+                  description: 'Input-ready queries: where the value help in new lines takes its values from.',
                 },
                 cumulate: {
                   type: 'string',
@@ -4602,9 +4618,24 @@ const TOOL_DEFINITIONS = [
                       type: 'string',
                       description: 'Technical name of the hierarchy; "" removes the assignment. Also switches the hierarchy on or off unless active is given explicitly.',
                     },
+                    name_variable: {
+                      type: 'string',
+                      description: 'Hierarchy variable on the characteristic that supplies the hierarchy instead of a fixed name (e.g. "VAR_NAME"). Not with infoobject "*".',
+                    },
                     active: { type: 'boolean', description: 'Whether the assigned hierarchy is active.' },
-                    version: { type: 'string', description: 'Hierarchy version.' },
-                    valid_to: { type: 'string', description: 'Key date of the hierarchy (YYYYMMDD).' },
+                    version: { type: 'string', description: 'Hierarchy version; only where the hierarchies of the characteristic are version-dependent.' },
+                    version_variable: {
+                      type: 'string',
+                      description: 'Variable on 0HIER_VERS that supplies the version instead of a fixed one (e.g. "VAR_NAME").',
+                    },
+                    valid_to: {
+                      type: 'string',
+                      description: 'Key date of the hierarchy (YYYYMMDD); "" follows the key date of the query. Only where the hierarchies of the characteristic are time-dependent.',
+                    },
+                    valid_to_variable: {
+                      type: 'string',
+                      description: 'Variable on 0CALDAY or 0DATE that supplies the key date of the hierarchy (e.g. "VAR_NAME").',
+                    },
                     expand_to_level: {
                       type: 'integer',
                       minimum: 0,

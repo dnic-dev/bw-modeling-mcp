@@ -1,5 +1,8 @@
 import { BwClient, MEDIA_TYPES, bwSeg } from '../bw-client.js';
-import { withQueryDocument, escapeXml, escapeRegex, unescapeXml, allocateVirtualId, locateMainComponentRegion, type SaveContext } from './query_update.js';
+import {
+  withQueryDocument, escapeXml, escapeRegex, unescapeXml, allocateVirtualId, locateMainComponentRegion,
+  resolveVariable, embedVariableDefinitions, removeSubComponentById, type SaveContext, type ResolvedVariable,
+} from './query_update.js';
 
 /**
  * bw_update_query_characteristic — the display and access properties a BW Query
@@ -25,8 +28,18 @@ export type ResultRows = 'always' | 'suppressForOne' | 'never' | 'default';
 export type DisplayAs = 'Key' | 'Text' | 'KeyAndText' | 'TextAndKey' | 'noDisplay' | 'default';
 /** Which text is used when values are rendered with a text. */
 export type TextType = 'standard' | 'short' | 'medium' | 'long';
-/** Access type for result values (read mode). */
-export type AccessType = 'masterdata' | 'characteristicRelations' | 'factdata' | 'dimensiondata' | 'default';
+const ACCESS_TYPES = ['masterdata', 'characteristicRelations', 'dimensiondata', 'default'] as const;
+const FILTER_VALUE_SELECTIONS = ['factdata', 'masterdata', 'characteristicRelations', 'dimensiondata', 'default'] as const;
+const REFRESH_VARIABLES = ['dynamically', 'asDesigned', 'default'] as const;
+const NEW_LINES_VALUE_HELPS = ['masterdata', 'characteristicRelations', 'default'] as const;
+/** Access type for result values: which values the result shows. */
+export type AccessType = typeof ACCESS_TYPES[number];
+/** Filter value selection: where the values offered for filtering come from. */
+export type FilterValueSelection = typeof FILTER_VALUE_SELECTIONS[number];
+/** Whether the variables of the characteristic are refreshed dynamically or as designed. */
+export type RefreshVariables = typeof REFRESH_VARIABLES[number];
+/** Value help in new lines of an input-ready query. */
+export type NewLinesValueHelp = typeof NEW_LINES_VALUE_HELPS[number];
 /** Level at which the characteristic is shown. */
 export type DisplayLevel = 'AlsoInSimple' | 'Normal' | 'DetailedOnly' | 'default';
 /** Tri-state switch: explicit on, explicit off, or back to the default. */
@@ -47,9 +60,15 @@ export interface HierarchySpec {
   active?: boolean;
   /** Hierarchy technical name; "" removes the assignment. */
   name?: string;
+  /** Hierarchy variable on the characteristic that supplies the hierarchy. */
+  name_variable?: string;
   version?: string;
-  /** Key date of the hierarchy, YYYYMMDD. */
+  /** Variable on 0HIER_VERS that supplies the version. */
+  version_variable?: string;
+  /** Key date of the hierarchy, YYYYMMDD; "" follows the key date of the query. */
   valid_to?: string;
+  /** Variable on 0CALDAY or 0DATE that supplies the key date of the hierarchy. */
+  valid_to_variable?: string;
   /** Expand to level; 0 restores the default. */
   expand_to_level?: number;
   child_node_position?: 'above' | 'below' | 'default';
@@ -82,6 +101,9 @@ export interface CharacteristicSpec {
   display_as?: DisplayAs;
   text_type?: TextType;
   access_type?: AccessType;
+  filter_value_selection?: FilterValueSelection;
+  refresh_variables?: RefreshVariables;
+  new_lines_value_help?: NewLinesValueHelp;
   cumulate?: Switch;
   display_level?: DisplayLevel;
   sorting?: SortingSpec;
@@ -135,9 +157,21 @@ function resultPresentationEl(cond: ResultRows): string {
  * The server writes type="masterdata" even on the default element, so the default
  * form is not merely the flag — reproduce it exactly.
  */
-function readModeEl(type: AccessType): string {
+function readModeEl(type: NewLinesValueHelp): string {
   if (type === 'default') return '<Qry:readMode default="true" type="masterdata"/>';
   return `<Qry:readMode default="false" type="${type}"/>`;
+}
+
+function typedSettingEl(tag: string, type: string): string {
+  if (type === 'default') return `<Qry:${tag} default="true"/>`;
+  return `<Qry:${tag} default="false" type="${type}"/>`;
+}
+
+function oneOf<T extends string>(what: string, value: unknown, allowed: readonly T[]): T {
+  if (!allowed.includes(value as T)) {
+    throw new Error(`${what} must be one of ${allowed.join(', ')}; got "${String(value)}".`);
+  }
+  return value as T;
 }
 
 function cumulationEl(v: Switch): string {
@@ -181,6 +215,18 @@ function suppressNodesEl(v: Switch): string {
 function paramValueEl(tag: string, value: string): string {
   if (value === '') return `<Qry:${tag}/>`;
   return `<Qry:${tag}><Qry:value>${escapeXml(value)}</Qry:value><Qry:type>Value</Qry:type></Qry:${tag}>`;
+}
+
+/** A hierarchy parameter supplied by a variable embedded in the query. */
+function paramVariableEl(tag: string, name: string, componentId: string): string {
+  return `<Qry:${tag}><Qry:value>${escapeXml(name)}</Qry:value><Qry:variable>${componentId}</Qry:variable><Qry:type>VariableCIN</Qry:type></Qry:${tag}>`;
+}
+
+/** The ids of the variables the hierarchy of a characteristic block takes its parameters from. */
+function hierarchyVariableIds(element: string): string[] {
+  const range = hierarchyRange(element);
+  if (!range) return [];
+  return [...element.slice(range.start, range.end).matchAll(/<Qry:variable>([^<]+)<\/Qry:variable>/g)].map((m) => m[1]);
 }
 
 // ── Document surgery ───────────────────────────────────────────────────────
@@ -383,10 +429,26 @@ function ensureExpandLevelAfterName(hier: string): string {
   return without.slice(0, insertAt) + expandMatch[0] + without.slice(insertAt);
 }
 
-function applyHierarchy(element: string, spec: HierarchySpec, applied: string[]): string {
+function applyHierarchy(
+  element: string,
+  spec: HierarchySpec,
+  applied: string[],
+  variables: Map<string, string> | undefined,
+): string {
   const range = hierarchyRange(element);
   if (!range) throw new Error('No <Qry:hierarchy> element in the characteristic block.');
   let hier = element.slice(range.start, range.end);
+  for (const [value, variable] of [['name', 'name_variable'], ['version', 'version_variable'], ['valid_to', 'valid_to_variable']] as const) {
+    if (spec[value] !== undefined && spec[variable] !== undefined) {
+      throw new Error(`hierarchy: give either ${value} or ${variable}, not both.`);
+    }
+  }
+  const variableEl = (tag: string, raw: string): string => {
+    const name = raw.toUpperCase();
+    const id = variables?.get(name);
+    if (!id) throw new Error(`Variable '${name}' was not resolved.`);
+    return paramVariableEl(tag, name, id);
+  };
 
   if (hier.endsWith('/>')) {
     // Expand the self-closing form so children can be inserted.
@@ -400,6 +462,11 @@ function applyHierarchy(element: string, spec: HierarchySpec, applied: string[])
     if (spec.active === undefined) hier = setOpenTagAttr(hier, 'active', bool(spec.name !== ''));
     applied.push('hierarchy.name');
   }
+  if (spec.name_variable !== undefined) {
+    hier = setHierarchyChild(hier, 'name', variableEl('name', spec.name_variable));
+    if (spec.active === undefined) hier = setOpenTagAttr(hier, 'active', 'true');
+    applied.push('hierarchy.name_variable');
+  }
   if (spec.active !== undefined) {
     hier = setOpenTagAttr(hier, 'active', bool(spec.active));
     applied.push('hierarchy.active');
@@ -408,9 +475,17 @@ function applyHierarchy(element: string, spec: HierarchySpec, applied: string[])
     hier = setHierarchyChild(hier, 'version', paramValueEl('version', spec.version));
     applied.push('hierarchy.version');
   }
+  if (spec.version_variable !== undefined) {
+    hier = setHierarchyChild(hier, 'version', variableEl('version', spec.version_variable));
+    applied.push('hierarchy.version_variable');
+  }
   if (spec.valid_to !== undefined) {
     hier = setHierarchyChild(hier, 'dateTo', paramValueEl('dateTo', spec.valid_to));
     applied.push('hierarchy.valid_to');
+  }
+  if (spec.valid_to_variable !== undefined) {
+    hier = setHierarchyChild(hier, 'dateTo', variableEl('dateTo', spec.valid_to_variable));
+    applied.push('hierarchy.valid_to_variable');
   }
   if (spec.expand_to_level !== undefined) {
     if (!Number.isInteger(spec.expand_to_level) || spec.expand_to_level < 0) {
@@ -447,6 +522,7 @@ function applyToDimension(
   language: string | undefined,
   catalog: AttributeCatalog | undefined,
   nextId: () => string,
+  hierarchyVariables: Map<string, string> | undefined,
 ): string {
   let element = block.element;
   const what = `characteristic ${block.infoobject}`;
@@ -473,8 +549,23 @@ function applyToDimension(
     applied.push('result_rows');
   }
   if (spec.access_type !== undefined) {
-    element = replaceDirectChild(element, 'readMode', readModeEl(spec.access_type), what);
+    if ((spec.access_type as string) === 'factdata') {
+      throw new Error(`${what}: access_type takes masterdata, characteristicRelations or dimensiondata; the values in the InfoProvider (factdata) are a filter_value_selection.`);
+    }
+    element = replaceDirectChild(element, 'f4accessVariables', typedSettingEl('f4accessVariables', oneOf(`${what}: access_type`, spec.access_type, ACCESS_TYPES)), what);
     applied.push('access_type');
+  }
+  if (spec.filter_value_selection !== undefined) {
+    element = replaceDirectChild(element, 'f4accessNavigation', typedSettingEl('f4accessNavigation', oneOf(`${what}: filter_value_selection`, spec.filter_value_selection, FILTER_VALUE_SELECTIONS)), what);
+    applied.push('filter_value_selection');
+  }
+  if (spec.refresh_variables !== undefined) {
+    element = replaceDirectChild(element, 'refreshVariables', typedSettingEl('refreshVariables', oneOf(`${what}: refresh_variables`, spec.refresh_variables, REFRESH_VARIABLES)), what);
+    applied.push('refresh_variables');
+  }
+  if (spec.new_lines_value_help !== undefined) {
+    element = replaceDirectChild(element, 'readMode', readModeEl(oneOf(`${what}: new_lines_value_help`, spec.new_lines_value_help, NEW_LINES_VALUE_HELPS)), what);
+    applied.push('new_lines_value_help');
   }
   if (spec.cumulate !== undefined) {
     element = replaceDirectChild(element, 'cumulation', cumulationEl(spec.cumulate), what);
@@ -492,7 +583,7 @@ function applyToDimension(
     applied.push('sorting');
   }
   if (spec.hierarchy !== undefined) {
-    element = applyHierarchy(element, spec.hierarchy, applied);
+    element = applyHierarchy(element, spec.hierarchy, applied, hierarchyVariables);
   }
   if (spec.attributes !== undefined) {
     if (!Array.isArray(spec.attributes)) throw new Error(`${what}: attributes must be a list.`);
@@ -519,8 +610,10 @@ export function applyCharacteristicSpecs(
   report: AppliedReport[] = [],
   language?: string,
   catalog?: AttributeCatalog,
+  hierarchyVariables?: Map<string, string>,
 ): string {
   let doc = xml;
+  const released = new Set<string>();
   let virtual = Number(allocateVirtualId(doc).slice('!VIRTUAL-'.length));
   const nextId = () => `!VIRTUAL-${virtual++}`;
   for (const spec of specs) {
@@ -547,12 +640,113 @@ export function applyCharacteristicSpecs(
     // Apply back to front so earlier offsets stay valid while the document grows.
     for (const block of [...blocks].reverse()) {
       const applied: string[] = [];
-      const mutated = applyToDimension(block, spec, applied, language, catalog, nextId);
+      if (spec.hierarchy !== undefined) hierarchyVariableIds(block.element).forEach((id) => released.add(id));
+      const mutated = applyToDimension(block, spec, applied, language, catalog, nextId, hierarchyVariables);
       doc = doc.slice(0, block.start) + mutated + doc.slice(block.end);
       report.push({ characteristic: block.infoobject, axis: block.container, applied });
     }
   }
+  // A variable a hierarchy took its parameters from leaves the query once nothing refers to it.
+  for (const id of released) {
+    const without = removeSubComponentById(doc, id);
+    if (!without.includes(id)) doc = without;
+  }
   return doc;
+}
+
+interface HierarchyProperties {
+  withHierarchies: boolean;
+  versionDependent: boolean;
+  timeDependent: boolean;
+}
+
+/** Whether the hierarchies of a characteristic depend on version and time; undefined when it cannot be read as an InfoObject. */
+async function readHierarchyProperties(client: BwClient, iobj: string): Promise<HierarchyProperties | undefined> {
+  let body: string;
+  try {
+    body = (await client.get(`/sap/bw/modeling/iobj/${bwSeg(iobj.toLowerCase())}/a`, MEDIA_TYPES['iobj'])).body;
+  } catch {
+    return undefined;
+  }
+  const tag = body.match(/<(?:\w+:)?hierarchyProperties\b[^>]*>/)?.[0];
+  if (!tag) return undefined;
+  const attr = (name: string) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1];
+  return {
+    withHierarchies: attr('withHierarchies') === 'true',
+    versionDependent: attr('versionDependent') === 'true',
+    timeDependent: (attr('timeDependency') ?? 'NONE') !== 'NONE',
+  };
+}
+
+export interface HierarchyVariables {
+  definitions: ResolvedVariable[];
+  ids: Map<string, string>;
+}
+
+/**
+ * Resolve the variables the hierarchy settings name and check them the way the modeling
+ * tools offer them: a hierarchy variable of the characteristic for the name, a variable on
+ * 0HIER_VERS for the version, one on 0CALDAY or 0DATE for the key date. A hierarchy needs a
+ * characteristic that has hierarchies; version and key date only exist where its hierarchies
+ * depend on them.
+ */
+export async function prepareHierarchyVariables(client: BwClient, specs: CharacteristicSpec[]): Promise<HierarchyVariables> {
+  const out: HierarchyVariables = { definitions: [], ids: new Map() };
+  const resolve = async (raw: string): Promise<ResolvedVariable> => {
+    const name = raw.toUpperCase();
+    const v = await resolveVariable(client, name);
+    if (!out.ids.has(name)) {
+      out.ids.set(name, v.componentId);
+      out.definitions.push(v);
+    }
+    return v;
+  };
+  for (const spec of specs) {
+    const h = spec.hierarchy;
+    if (!h) continue;
+    const iobj = spec.infoobject.toUpperCase();
+    const wantsVersion = h.version_variable !== undefined || (h.version !== undefined && h.version !== '');
+    const wantsDate = h.valid_to_variable !== undefined || (h.valid_to !== undefined && h.valid_to !== '');
+    const wantsHierarchy = h.name_variable !== undefined || (h.name !== undefined && h.name !== '');
+    if ((wantsHierarchy || wantsVersion || wantsDate) && iobj !== '*') {
+      const properties = await readHierarchyProperties(client, iobj);
+      if (properties && wantsHierarchy && !properties.withHierarchies) {
+        throw new Error(`Characteristic ${iobj} has no hierarchies: a hierarchy cannot be assigned to it.`);
+      }
+      if (properties && wantsVersion && !properties.versionDependent) {
+        throw new Error(`The hierarchies of ${iobj} are not version-dependent: leave version and version_variable out.`);
+      }
+      if (properties && wantsDate && !properties.timeDependent) {
+        throw new Error(`The hierarchies of ${iobj} are not time-dependent: leave valid_to and valid_to_variable out.`);
+      }
+    }
+    if (h.name_variable !== undefined) {
+      if (iobj === '*') throw new Error('hierarchy.name_variable belongs to one characteristic: name it instead of "*".');
+      const name = h.name_variable.toUpperCase();
+      const v = await resolve(name);
+      if (!/<Qry:type>Hierarchy<\/Qry:type>/.test(v.subComponentXml)) {
+        throw new Error(`Variable '${name}' is not a hierarchy variable; hierarchy.name_variable needs one.`);
+      }
+      if (v.characteristic !== iobj && v.characteristic !== iobj.split('__').pop()) {
+        throw new Error(`Variable '${name}' is defined on '${v.characteristic}', not on '${iobj}'.`);
+      }
+    }
+    if (h.version_variable !== undefined) {
+      const name = h.version_variable.toUpperCase();
+      const v = await resolve(name);
+      if (v.characteristic !== '0HIER_VERS') {
+        throw new Error(`Variable '${name}' is defined on '${v.characteristic}'; the hierarchy version takes a variable on 0HIER_VERS.`);
+      }
+    }
+    if (h.valid_to_variable !== undefined) {
+      const name = h.valid_to_variable.toUpperCase();
+      const v = await resolve(name);
+      if (v.characteristic !== '0CALDAY' && v.characteristic !== '0DATE') {
+        throw new Error(`Variable '${name}' is defined on '${v.characteristic}'; the key date of the hierarchy takes a variable on 0CALDAY or 0DATE.`);
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -600,11 +794,14 @@ export async function bwUpdateQueryCharacteristic(
     }
   }
 
+  const hierarchyVariables = await prepareHierarchyVariables(client, args.characteristics);
+
   const report: AppliedReport[] = [];
   let textLanguage: string | undefined;
   const mutate = (xml: string, ctx: SaveContext): string => {
     textLanguage = ctx.language;
-    return applyCharacteristicSpecs(xml, args.characteristics, report, ctx.language, catalog);
+    const doc = embedVariableDefinitions(xml, hierarchyVariables.definitions);
+    return applyCharacteristicSpecs(doc, args.characteristics, report, ctx.language, catalog, hierarchyVariables.ids);
   };
 
   const { messages } = await withQueryDocument(client, args.query_name, mutate, args.transport);

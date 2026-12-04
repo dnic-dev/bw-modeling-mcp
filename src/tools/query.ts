@@ -595,7 +595,9 @@ export interface DimHierarchy {
   variable?: string;
   active: boolean;
   version?: string;
+  versionVariable?: string;
   keyDate?: string;
+  keyDateVariable?: string;
   options: string[];
 }
 
@@ -617,12 +619,20 @@ export function parseDimHierarchy(
   const name = param('name');
   if (!name || name.value === '') return undefined;
   const result: DimHierarchy = { active: hier['@_active'] === 'true', options: [] };
-  if (name.type === 'Variable') result.variable = variableMap.get(name.value)?.technicalName ?? name.value;
+  const fromVariable = (p: { type: string }) => p.type === 'VariableCIN' || p.type === 'Variable';
+  const variableName = (p: { value: string }) => variableMap.get(p.value)?.technicalName ?? p.value;
+  if (fromVariable(name)) result.variable = variableName(name);
   else result.name = name.value;
   const version = param('version');
-  if (version && version.value !== '') result.version = version.value;
+  if (version && version.value !== '') {
+    if (fromVariable(version)) result.versionVariable = variableName(version);
+    else result.version = version.value;
+  }
   const dateTo = param('dateTo');
-  if (dateTo && dateTo.value !== '') result.keyDate = dateTo.value;
+  if (dateTo && dateTo.value !== '') {
+    if (fromVariable(dateTo)) result.keyDateVariable = variableName(dateTo);
+    else result.keyDate = dateTo.value;
+  }
 
   const explicit = (tag: string): Record<string, unknown> | undefined => {
     const el = hier[`Qry:${tag}`] as Record<string, unknown> | undefined;
@@ -644,9 +654,30 @@ export function parseDimHierarchy(
 export function formatDimHierarchy(h: DimHierarchy): string {
   const parts = [`${h.variable ? `variable ${h.variable}` : h.name} (${h.active ? 'active' : 'assigned, not active'})`];
   if (h.version) parts.push(`version ${h.version}`);
+  if (h.versionVariable) parts.push(`version from variable ${h.versionVariable}`);
   if (h.keyDate) parts.push(`key date ${h.keyDate}`);
+  if (h.keyDateVariable) parts.push(`key date from variable ${h.keyDateVariable}`);
   parts.push(...h.options);
   return `Hierarchy: ${parts.join(', ')}`;
+}
+
+/**
+ * The value help and refresh settings a layout characteristic carries explicitly, in the
+ * field names the write tool takes.
+ */
+export function parseDimAccessSettings(elem: Record<string, unknown> | undefined): string[] {
+  if (!elem || typeof elem !== 'object') return [];
+  const out: string[] = [];
+  for (const [tag, field] of [
+    ['f4accessVariables', 'access_type'],
+    ['f4accessNavigation', 'filter_value_selection'],
+    ['refreshVariables', 'refresh_variables'],
+    ['readMode', 'new_lines_value_help'],
+  ] as const) {
+    const el = elem[`Qry:${tag}`] as Record<string, unknown> | undefined;
+    if (el && typeof el === 'object' && String(el['@_default']) === 'false' && el['@_type']) out.push(`${field}=${String(el['@_type'])}`);
+  }
+  return out;
 }
 
 /**
@@ -876,6 +907,8 @@ function renderQueryText(q: Record<string, unknown>): string {
   const dimLine = (d: Record<string, unknown>) => {
     lines.push(`    ${dimLabel(d)}  ${s(d['description'])}  [${s(d['type'])}]`);
     if (d['hierarchy']) lines.push(`      ${formatDimHierarchy(d['hierarchy'] as DimHierarchy)}`);
+    const accessSettings = (d['accessSettings'] as string[]) ?? [];
+    if (accessSettings.length > 0) lines.push(`      Value access: ${accessSettings.join(', ')}`);
     const attributes = (d['displayAttributes'] as Record<string, unknown>[]) ?? [];
     if (attributes.length > 0) lines.push(`      Display attributes: ${formatDisplayAttributes(attributes)}`);
     const members = (d['members'] as unknown[]) ?? [];
@@ -1213,7 +1246,8 @@ export function parseQueryDocument(
   const withHierarchy = (axis: string) => (dim: Record<string, unknown>, i: number) => {
     const elem = ensureArray(literal[axis])[i] as Record<string, unknown> | undefined;
     const hierarchy = parseDimHierarchy(elem?.['Qry:hierarchy'] as Record<string, unknown> | undefined, variableMap);
-    return hierarchy ? { ...dim, hierarchy } : dim;
+    const accessSettings = dim['type'] === 'CustomDimension' ? [] : parseDimAccessSettings(elem);
+    return { ...dim, ...(hierarchy ? { hierarchy } : {}), ...(accessSettings.length > 0 ? { accessSettings } : {}) };
   };
 
   const columns = columnsRaw.map((elem) => parseDimElement(elem, variableMap, ckfMap, rkfMap)).map(withHierarchy('Qry:columns'));
