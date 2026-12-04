@@ -216,6 +216,8 @@ function buildLocalMemberMap(members: unknown[]): Map<string, string> {
   return map;
 }
 
+const shiftOf = (v: unknown): number => (v === undefined || v === '' ? 0 : Number(v));
+
 function parseSelectionGroups(
   groups: unknown[],
   ckfMap: Map<string, { technicalName: string; description: string }>,
@@ -246,18 +248,40 @@ function parseSelectionGroups(
           exclude: t['@_exclude'] === 'true' || t['@_exclude'] === true,
           variable: variableMap?.get(varId)?.technicalName ?? varId,
         };
+        const operator = t['@_operator'] as string | undefined;
+        if (operator && operator !== 'Equal') varTok['operator'] = operator;
+        if (shiftOf(t['@_shift'])) varTok['offset'] = shiftOf(t['@_shift']);
         const hierarchy = t['@_hierarchyName'] as string | undefined;
         if (hierarchy) varTok['hierarchy'] = hierarchy;
         return varTok;
       }
+      const boundVariable = (bound: Record<string, unknown> | undefined): string | undefined => {
+        if (!bound || bound['Qry:type'] !== 'VariableCIN') return undefined;
+        return variableMap?.get(String(bound['Qry:variable'] ?? ''))?.technicalName ?? String(bound['Qry:value'] ?? '');
+      };
       const fromValue = t['Qry:fromValue'] as Record<string, unknown> | undefined;
+      const fromVariable = boundVariable(fromValue);
       const tok: Record<string, unknown> = {
         tokenType: 'SelectionRange',
         selectionType: (t['@_selectionType'] as string) ?? '',
         operator: (t['@_operator'] as string) ?? '',
         exclude: t['@_exclude'] === 'true' || t['@_exclude'] === true,
-        value: (fromValue?.['Qry:value'] as string) ?? '',
+        value: fromVariable ? '' : String(fromValue?.['Qry:value'] ?? ''),
       };
+      if (fromVariable) {
+        tok['fromVariable'] = fromVariable;
+        if (shiftOf(t['@_fromShift'])) tok['offset'] = shiftOf(t['@_fromShift']);
+      }
+      const toValue = t['Qry:toValue'] as Record<string, unknown> | undefined;
+      if (toValue && tok['selectionType'] !== 'nodes') {
+        const toVariable = boundVariable(toValue);
+        if (toVariable) {
+          tok['highVariable'] = toVariable;
+          if (shiftOf(t['@_toShift'])) tok['highOffset'] = shiftOf(t['@_toShift']);
+        } else {
+          tok['highValue'] = String(toValue['Qry:value'] ?? '');
+        }
+      }
       const internalValue = fromValue?.['@_internalValue'] as string | undefined;
       if (internalValue) tok['internalValue'] = internalValue;
       const fromValueDesc = t['@_fromValueDesc'] as string | undefined;
@@ -599,10 +623,11 @@ export function formatMemberSelection(selections: Record<string, unknown>[]): st
       const inHierarchy = t['hierarchy'] ? ` in hierarchy ${t['hierarchy']}` : '';
       if (t['tokenType'] === 'SelectionVariable') {
         const kind = t['selectionType'] === 'nodes' ? 'node variable' : 'variable';
-        restrictions.push(`${not}${iobj}=${kind} ${t['variable']}${inHierarchy}`);
+        const compare = t['operator'] ? ` ${String(t['operator'])} ` : '=';
+        restrictions.push(`${not}${iobj}${compare}${kind} ${t['variable']}${signed(t['offset'])}${inHierarchy}`);
         continue;
       }
-      const value = String(t['value'] ?? '');
+      const value = t['fromVariable'] ? `variable ${String(t['fromVariable'])}${signed(t['offset'])}` : String(t['value'] ?? '');
       if (iobj === '1KYFNM' || t['selectionType'] === 'keyFigure') {
         measures.push(value);
         continue;
@@ -613,7 +638,10 @@ export function formatMemberSelection(selections: Record<string, unknown>[]): st
         continue;
       }
       const op = t['operator'] === 'Equal' ? '=' : ` ${String(t['operator'] ?? '')} `;
-      restrictions.push(`${not}${iobj}${op}${value}`);
+      const high = t['highVariable']
+        ? ` .. variable ${String(t['highVariable'])}${signed(t['highOffset'])}`
+        : t['highValue'] !== undefined ? ` .. ${String(t['highValue'])}` : '';
+      restrictions.push(`${not}${iobj}${op}${value}${high}`);
     }
   }
   return [...measures, ...restrictions].join(', ');
@@ -696,28 +724,50 @@ export function renderVariablesAndFilter(q: Record<string, unknown>, lines: stri
     lines.push('');
     lines.push('── Filter ──');
     for (const f of filter as Record<string, unknown>[]) {
-      const parts: string[] = [];
-      const fixedValues = (f['fixedValues'] as Record<string, unknown>[] | undefined) ?? [];
-      for (const fv of fixedValues) {
-        const prefix = fv['exclude'] === true ? 'exclude ' : '';
-        const lowDesc = fv['valueDesc'] ? ` (${s(fv['valueDesc'])})` : '';
-        let valueText: string;
-        if (fv['highValue'] !== undefined) {
-          const highDesc = fv['highValueDesc'] ? ` (${s(fv['highValueDesc'])})` : '';
-          valueText = `${s(fv['value'])}${lowDesc} .. ${s(fv['highValue'])}${highDesc}`;
-        } else {
-          valueText = `${s(fv['value'])}${lowDesc}`;
-        }
-        parts.push(`${prefix}${s(fv['operator'])} ${valueText}`);
+      const fixed: string[] = [];
+      const defaults: string[] = [];
+      for (const fv of (f['fixedValues'] as Record<string, unknown>[] | undefined) ?? []) {
+        (fv['default'] === true ? defaults : fixed).push(formatFilterValue(fv));
       }
-      const variable = f['variable'] as Record<string, unknown> | undefined;
-      if (variable) {
-        const varDesc = variable['description'] ? ` (${s(variable['description'])})` : '';
-        parts.push(`variable ${s(variable['technicalName'])}${varDesc}`);
+      for (const v of (f['variables'] as Record<string, unknown>[] | undefined) ?? []) {
+        (v['default'] === true ? defaults : fixed).push(formatFilterVariable(v));
       }
-      lines.push(`  ${s(f['infoObject'])}: ${parts.length > 0 ? parts.join(', ') : '(no restriction)'}`);
+      if (fixed.length > 0 || defaults.length === 0) {
+        lines.push(`  ${s(f['infoObject'])}: ${fixed.length > 0 ? fixed.join(', ') : '(no restriction)'}`);
+      }
+      if (defaults.length > 0) lines.push(`  ${s(f['infoObject'])} (default values): ${defaults.join(', ')}`);
     }
   }
+}
+
+const signed = (n: unknown) => (typeof n === 'number' && n !== 0 ? ` ${n > 0 ? '+' : ''}${n}` : '');
+
+/** One fixed value, interval or hierarchy node of a filter, as the reader prints it. */
+export function formatFilterValue(fv: Record<string, unknown>): string {
+  const prefix = fv['exclude'] === true ? 'exclude ' : '';
+  const desc = (key: string) => (fv[key] ? ` (${String(fv[key])})` : '');
+  if (fv['node']) {
+    const kind = fv['node'] === 'value' ? 'value node' : 'node';
+    return `${prefix}${kind} ${String(fv['value'])}${desc('valueDesc')}${fv['hierarchy'] ? ` in hierarchy ${String(fv['hierarchy'])}` : ''}`;
+  }
+  const low = fv['variable']
+    ? `variable ${String(fv['variable'])}${signed(fv['offset'])}`
+    : `${String(fv['value'] ?? '')}${desc('valueDesc')}`;
+  if (fv['highValue'] === undefined && !fv['highVariable']) return `${prefix}${String(fv['operator'] || 'Equal')} ${low}`;
+  const high = fv['highVariable']
+    ? `variable ${String(fv['highVariable'])}${signed(fv['highOffset'])}`
+    : `${String(fv['highValue'])}${desc('highValueDesc')}`;
+  return `${prefix}${String(fv['operator'] || 'Between')} ${low} .. ${high}`;
+}
+
+/** One variable of a filter, with what the token adds to it: operator, offset, exclusion. */
+export function formatFilterVariable(v: Record<string, unknown>): string {
+  const prefix = v['exclude'] === true ? 'exclude ' : '';
+  const operator = v['operator'] && v['operator'] !== 'Equal' ? `${String(v['operator'])} ` : '';
+  const kind = v['node'] === true ? 'node variable' : 'variable';
+  const desc = v['description'] ? ` (${String(v['description'])})` : '';
+  const hierarchy = v['hierarchy'] ? ` in hierarchy ${String(v['hierarchy'])}` : '';
+  return `${prefix}${operator}${kind} ${String(v['technicalName'])}${signed(v['offset'])}${desc}${hierarchy}`;
 }
 
 function renderQueryText(q: Record<string, unknown>): string {
@@ -739,7 +789,7 @@ function renderQueryText(q: Record<string, unknown>): string {
   lines.push('── Settings ──');
   lines.push(`  Zero suppression: rows=${bool(zs['rows'])}  columns=${bool(zs['columns'])}  mode=${s(zs['mode'])}`);
   lines.push(`  Result position: top=${bool(rp['onTop'])}  left=${bool(rp['onLeft'])}`);
-  lines.push(`  RFC=${bool(settings['rfcEnabled'])}  OData=${bool(settings['odataSupport'])}  EasyQuery=${bool(settings['easyQuery'])}  UsedAsInfoProvider=${bool(settings['usedAsInfoProvider'])}`);
+  lines.push(`  RFC=${bool(settings['rfcEnabled'])}  OData=${bool(settings['odataSupport'])}  EasyQuery=${bool(settings['easyQuery'])}  HanaView=${bool(settings['hanaView'])}  UsedAsInfoProvider=${bool(settings['usedAsInfoProvider'])}`);
   lines.push(`  Sign presentation: ${s(settings['signPresentation'])}`);
   const kd = settings['keyDate'] as Record<string, unknown> | undefined;
   if (kd) {
@@ -846,7 +896,7 @@ function renderQueryText(q: Record<string, unknown>): string {
       lines.push(`  Help cell [${s(hc['type'])}] ${s(hc['description'])}  id=${s(hc['id'])}`);
       if (hc['formula']) lines.push(`    Formula: ${s(hc['formula'])}`);
       const sel = hc['selections'] as unknown[] | undefined;
-      if (sel && sel.length > 0) lines.push(`    Selection: ${JSON.stringify(sel)}`);
+      if (sel && sel.length > 0) lines.push(`    Selection: ${formatMemberSelection(sel as Record<string, unknown>[])}`);
     }
     for (const gc of gridCells as Record<string, unknown>[]) {
       lines.push(
@@ -869,6 +919,8 @@ export function parseQueryDocument(
   const parser = new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
+    // A value such as a period reads as a number and would lose its form.
+    tagValueProcessor: (tagName, value) => (tagName === 'Qry:value' ? undefined : value),
     isArray: (tagName) =>
       [
         'Qry:subComponents',
@@ -991,20 +1043,47 @@ export function parseQueryDocument(
 
     const item: Record<string, unknown> = { infoObject, description, usageType };
 
+    const isDefault = (t: Record<string, unknown>) =>
+      ((t['@_usageType'] as string | undefined) ?? (usageType === 'asStartValue' ? 'asStartValue' : 'asFilter')) === 'asStartValue';
+    const shift = (v: unknown) => (v === undefined || v === '' ? 0 : Number(v));
+    const variableOf = (bound: Record<string, unknown> | undefined): string | undefined => {
+      if (!bound || bound['Qry:type'] !== 'VariableCIN') return undefined;
+      return variableMap.get(String(bound['Qry:variable'] ?? ''))?.technicalName ?? String(bound['Qry:value'] ?? '');
+    };
+
     const fixedValues = tokens
       .filter((t) => t['@_xsi:type'] === 'Qry:SelectionRange')
       .map((t) => {
         const fromValue = t['Qry:fromValue'] as Record<string, unknown> | undefined;
+        const fromVariable = variableOf(fromValue);
         const fv: Record<string, unknown> = {
           operator: (t['@_operator'] as string) ?? '',
           exclude: t['@_exclude'] === 'true' || t['@_exclude'] === true,
-          value: (fromValue?.['Qry:value'] as string) ?? '',
+          value: fromVariable ? '' : String(fromValue?.['Qry:value'] ?? ''),
         };
+        if (isDefault(t)) fv['default'] = true;
+        if (fromVariable) {
+          fv['variable'] = fromVariable;
+          if (shift(t['@_fromShift'])) fv['offset'] = shift(t['@_fromShift']);
+        }
         const fromValueDesc = t['@_fromValueDesc'] as string | undefined;
         if (fromValueDesc) fv['valueDesc'] = fromValueDesc;
         const toValue = t['Qry:toValue'] as Record<string, unknown> | undefined;
+        if (t['@_selectionType'] === 'nodes') {
+          // A text node names its node type in toValue; a value node of the hierarchy has none.
+          fv['node'] = toValue === undefined ? 'value' : 'text';
+          const hierarchy = t['@_hierarchyName'] as string | undefined;
+          if (hierarchy) fv['hierarchy'] = hierarchy;
+          return fv;
+        }
         if (toValue) {
-          fv['highValue'] = (toValue['Qry:value'] as string) ?? '';
+          const toVariable = variableOf(toValue);
+          if (toVariable) {
+            fv['highVariable'] = toVariable;
+            if (shift(t['@_toShift'])) fv['highOffset'] = shift(t['@_toShift']);
+          } else {
+            fv['highValue'] = String(toValue['Qry:value'] ?? '');
+          }
           const toValueDesc = t['@_toValueDesc'] as string | undefined;
           if (toValueDesc) fv['highValueDesc'] = toValueDesc;
         }
@@ -1013,14 +1092,30 @@ export function parseQueryDocument(
 
     if (fixedValues.length > 0) item['fixedValues'] = fixedValues;
 
-    const varToken = tokens.find((t) => t['@_xsi:type'] === 'Qry:SelectionVariable');
-    if (varToken) {
-      const varId = varToken['@_variable'] as string;
-      const varInfo = variableMap.get(varId);
-      item['variable'] = {
-        technicalName: varInfo?.technicalName ?? varId,
-        description: varInfo?.description ?? '',
-      };
+    const variableTokens = tokens
+      .filter((t) => t['@_xsi:type'] === 'Qry:SelectionVariable')
+      .map((t) => {
+        const varId = String(t['@_variable'] ?? '');
+        const varInfo = variableMap.get(varId);
+        const v: Record<string, unknown> = {
+          technicalName: varInfo?.technicalName ?? varId,
+          description: varInfo?.description ?? '',
+        };
+        const operator = t['@_operator'] as string | undefined;
+        if (operator && operator !== 'Equal') v['operator'] = operator;
+        if (shift(t['@_shift'])) v['offset'] = shift(t['@_shift']);
+        if (t['@_exclude'] === 'true' || t['@_exclude'] === true) v['exclude'] = true;
+        if (isDefault(t)) v['default'] = true;
+        if (t['@_selectionType'] === 'nodes') {
+          v['node'] = true;
+          const hierarchy = t['@_hierarchyName'] as string | undefined;
+          if (hierarchy) v['hierarchy'] = hierarchy;
+        }
+        return v;
+      });
+    if (variableTokens.length > 0) {
+      item['variable'] = { technicalName: variableTokens[0]['technicalName'], description: variableTokens[0]['description'] };
+      item['variables'] = variableTokens;
     }
 
     filter.push(item);
@@ -1221,6 +1316,7 @@ export function parseQueryDocument(
     usedAsInfoProvider: runtimeProps?.['@_infoProviderSupport'] === 'true' || runtimeProps?.['@_infoProviderSupport'] === true,
     rfcEnabled: mainComp['@_rfcEnabled'] === 'true' || mainComp['@_rfcEnabled'] === true,
     easyQuery: mainComp['@_easyQuery'] === 'true' || mainComp['@_easyQuery'] === true,
+    hanaView: mainComp['@_hanaView'] === 'true' || mainComp['@_hanaView'] === true,
     odataSupport: mainComp['@_odataSupport'] === 'true' || mainComp['@_odataSupport'] === true,
     suppressRepeatedKeyValues: mainComp['@_suppressRepeatedKeyValues'] === 'true' || mainComp['@_suppressRepeatedKeyValues'] === true,
     showScalingFactor: mainComp['@_showScalingFactor'] === 'true' || mainComp['@_showScalingFactor'] === true,
@@ -1338,6 +1434,10 @@ export function collectVariableUsage(
           return node['@_usageType'] === 'asStartValue' ? `default value of ${io}` : `filter on ${io}`;
         }
         return io ? `${context}, restriction on ${io}` : context;
+      case 'Qry:tokens':
+        return context.startsWith('filter on ') && node['@_usageType'] === 'asStartValue'
+          ? `default value of ${context.slice('filter on '.length)}`
+          : context;
       case 'Qry:rows':
       case 'Qry:columns':
       case 'Qry:free': return `layout, ${tech || desc || 'structure'}`;

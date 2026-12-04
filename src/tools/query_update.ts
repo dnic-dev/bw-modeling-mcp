@@ -1003,8 +1003,17 @@ export async function bwUpdateQueryLayout(
 
 // ── Filter ───────────────────────────────────────────────────────────────────
 
+/** Operators a restriction to one value can carry; an interval is always "Between". */
+export const FILTER_OPERATORS = ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'] as const;
+export type FilterOperator = (typeof FILTER_OPERATORS)[number];
+
+/** The two lists of the filter: the fixed filter and the default values. */
+export type FilterUsage = 'filter' | 'default';
+type TokenUsage = 'asFilter' | 'asStartValue';
+
 export interface FilterValue {
-  value: string;
+  /** External value; omitted when the lower bound of an interval comes from a variable. */
+  value?: string;
   internal_value?: string;
   description?: string;
   /** Upper bound of an interval; when set the token becomes operator="Between". */
@@ -1013,6 +1022,14 @@ export interface FilterValue {
   high_description?: string;
   /** Emit exclude="true" on the token (exclusion / "not equal") restriction. */
   exclude?: boolean;
+  /** Comparison for a single value (default Equal). Not for intervals and hierarchy nodes. */
+  operator?: FilterOperator;
+  /** Variable supplying the lower bound of an interval, with an optional offset. */
+  variable?: string;
+  offset?: number;
+  /** Variable supplying the upper bound of an interval, with an optional offset. */
+  high_variable?: string;
+  high_offset?: number;
   /** Set by the hierarchy check: the node is a characteristic value, not a text node. */
   value_node?: boolean;
   /**
@@ -1022,16 +1039,35 @@ export interface FilterValue {
   node_type?: 'text' | 'value';
 }
 
+export interface FilterVariableRef {
+  name: string;
+  operator?: FilterOperator;
+  /** Offset added to the variable value (e.g. -1 for the previous period). */
+  offset?: number;
+  exclude?: boolean;
+}
+
 export interface FilterOperation {
-  action: 'set_values' | 'set_variable' | 'remove';
+  action: 'set_values' | 'set_variable' | 'set_key_figure' | 'remove';
   /**
    * Characteristic technical name. Required for set_values and remove; for
    * set_variable it is derived from the variable definition and may be omitted.
    */
   infoobject?: string;
+  /** Which list the operation works on: the fixed filter (default) or the default values. */
+  usage?: FilterUsage;
   values?: FilterValue[];
+  /** Variables restricting the characteristic, next to or instead of values (set_values). */
+  variables?: FilterVariableRef[];
   /** Technical name of the reusable variable (required for set_variable). */
   variable_name?: string;
+  /** Hierarchy the values are nodes of; also the hierarchy of node_variable. */
+  hierarchy?: string;
+  /** Hierarchy node variable restricting the characteristic (needs hierarchy). */
+  node_variable?: string;
+  /** Key figure restricting the query as a whole (set_key_figure). */
+  key_figure?: string;
+  description?: string;
 }
 
 export interface UpdateQueryFilterArgs {
@@ -1040,44 +1076,92 @@ export interface UpdateQueryFilterArgs {
   transport?: string;
 }
 
+const KYF_FILTER = '1KYFNM';
+
+function parameterValue(tag: 'fromValue' | 'toValue', external: string, internal: string): string {
+  return `<Qry:${tag} internalValue="${escapeXml(internal)}">
+    <Qry:type>Value</Qry:type>
+    <Qry:value>${escapeXml(external)}</Qry:value>
+  </Qry:${tag}>`;
+}
+
+function parameterVariable(tag: 'fromValue' | 'toValue', name: string, componentId: string): string {
+  return `<Qry:${tag}>
+    <Qry:type>VariableCIN</Qry:type>
+    <Qry:value>${escapeXml(name.toUpperCase())}</Qry:value>
+    <Qry:variable>${componentId}</Qry:variable>
+  </Qry:${tag}>`;
+}
+
 /**
- * Build one fixed-value filter token. A single value emits operator="Equal";
- * when a high bound is given it emits operator="Between" with a toValue. exclude
- * produces an exclusion restriction. Attribute order follows the traced wire
- * form (see payloads/query_edit_delta2_variables_structures_ranges.md §5).
+ * Build one filter token for fixed values. A single value carries its operator
+ * (default Equal); a high bound makes it operator="Between", and either bound may
+ * come from a variable with an offset. Attribute order follows the traced wire form.
+ * variableIds maps a variable name (upper case) to the component id it is embedded under.
  */
-export function buildFilterToken(v: FilterValue): string {
-  const valueEsc = escapeXml(v.value);
-  const internalEsc = escapeXml(v.internal_value ?? v.value);
+export function buildFilterToken(
+  v: FilterValue,
+  usage: TokenUsage = 'asFilter',
+  variableIds: Map<string, string> = new Map()
+): string {
   const excludeAttr = v.exclude ? ' exclude="true"' : '';
   const fromDescAttr = v.description !== undefined ? ` fromValueDesc="${escapeXml(v.description)}"` : '';
-  const hasHigh = v.high !== undefined && v.high !== '';
-  if (hasHigh) {
-    const highEsc = escapeXml(v.high!);
-    const highInternalEsc = escapeXml(v.high_internal_value ?? v.high!);
-    const toDescAttr = v.high_description !== undefined ? ` toValueDesc="${escapeXml(v.high_description)}"` : '';
-    return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter"${excludeAttr}${fromDescAttr}${toDescAttr} operator="Between">
-  <Qry:fromValue internalValue="${internalEsc}">
-    <Qry:type>Value</Qry:type>
-    <Qry:value>${valueEsc}</Qry:value>
-  </Qry:fromValue>
-  <Qry:toValue internalValue="${highInternalEsc}">
-    <Qry:type>Value</Qry:type>
-    <Qry:value>${highEsc}</Qry:value>
-  </Qry:toValue>
+  const hasHigh = (v.high !== undefined && v.high !== '') || !!v.high_variable;
+  const idOf = (name: string): string => {
+    const id = variableIds.get(name.toUpperCase());
+    if (!id) throw new Error(`Variable '${name.toUpperCase()}' was not resolved.`);
+    return id;
+  };
+  if (!hasHigh) {
+    if (v.variable) {
+      throw new Error(
+        `Variable '${v.variable.toUpperCase()}' as a single value belongs in "variables"; in "values" a variable is a bound of an interval.`
+      );
+    }
+    if (v.value === undefined) throw new Error('A filter value requires "value".');
+    const operator = v.operator ?? 'Equal';
+    return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="${usage}"${excludeAttr}${fromDescAttr} operator="${operator}">
+  ${parameterValue('fromValue', v.value, v.internal_value ?? v.value)}
 </Qry:tokens>`;
   }
-  return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter"${excludeAttr}${fromDescAttr} operator="Equal">
-  <Qry:fromValue internalValue="${internalEsc}">
-    <Qry:type>Value</Qry:type>
-    <Qry:value>${valueEsc}</Qry:value>
-  </Qry:fromValue>
+  if (v.operator !== undefined && (v.operator as string) !== 'Between') {
+    throw new Error(`An interval is always "Between"; operator '${v.operator}' applies to a single value.`);
+  }
+  if (!v.variable && v.value === undefined) throw new Error('An interval requires "value" or "variable" as its lower bound.');
+  const toDescAttr = v.high_description !== undefined ? ` toValueDesc="${escapeXml(v.high_description)}"` : '';
+  const fromShiftAttr = v.variable && v.offset ? ` fromShift="${v.offset}"` : '';
+  const toShiftAttr = v.high_variable && v.high_offset ? ` toShift="${v.high_offset}"` : '';
+  const from = v.variable
+    ? parameterVariable('fromValue', v.variable, idOf(v.variable))
+    : parameterValue('fromValue', v.value!, v.internal_value ?? v.value!);
+  const to = v.high_variable
+    ? parameterVariable('toValue', v.high_variable, idOf(v.high_variable))
+    : parameterValue('toValue', v.high!, v.high_internal_value ?? v.high!);
+  return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="${usage}"${excludeAttr}${fromShiftAttr}${fromDescAttr}${toShiftAttr}${toDescAttr} operator="Between">
+  ${from}
+  ${to}
 </Qry:tokens>`;
 }
 
+/** What the modeling tools derive from a variable definition for the token that uses it. */
+function variableSelectionType(definitionXml: string): 'areaSelection' | 'selectionOption' | 'table' | 'nodes' {
+  if (/<Qry:type>HierarchyNodes<\/Qry:type>/.test(definitionXml)) return 'nodes';
+  const represents = definitionXml.match(/<Qry:represents>(\w+)<\/Qry:represents>/)?.[1];
+  if (represents === 'SelectionOption') return 'selectionOption';
+  if (represents === 'Precalculated') return 'table';
+  return 'areaSelection';
+}
+
 /** Build a SelectionVariable token referencing an embedded variable subComponent. */
-function buildVariableToken(componentId: string): string {
-  return `<Qry:tokens xsi:type="Qry:SelectionVariable" usageType="asFilter" selectionType="areaSelection" operator="Equal" variable="${componentId}"/>`;
+export function buildVariableToken(
+  componentId: string,
+  usage: TokenUsage = 'asFilter',
+  ref: Omit<FilterVariableRef, 'name'> = {},
+  selectionType: string = 'areaSelection'
+): string {
+  const excludeAttr = ref.exclude ? ' exclude="true"' : '';
+  const shiftAttr = ref.offset ? ` shift="${ref.offset}"` : '';
+  return `<Qry:tokens xsi:type="Qry:SelectionVariable" usageType="${usage}"${excludeAttr} selectionType="${selectionType}" operator="${ref.operator ?? 'Equal'}"${shiftAttr} variable="${componentId}"/>`;
 }
 
 /** Build a new asFilter StandardFilterSelection block for the InfoObject. */
@@ -1118,14 +1202,25 @@ export function buildFilterSelection(vid: string, iobj: string, tokens: string):
 </Qry:selections>`;
 }
 
+const TOKEN_RE = /<Qry:tokens\b[^>]*?(\/>|>[\s\S]*?<\/Qry:tokens>)/g;
+
+/** The list a token belongs to; a token without the attribute is a fixed filter value. */
+function tokenUsageOf(token: string): TokenUsage {
+  const openTag = token.match(/^<Qry:tokens\b[^>]*?\/?>/)?.[0] ?? token;
+  return openTag.includes('usageType="asStartValue"') ? 'asStartValue' : 'asFilter';
+}
+
 /**
- * Replace all Qry:tokens elements of an existing selection with a new token list,
- * keeping the rest (defaultHint, localDimension) intact. Tokens sit between
- * defaultHint and localDimension, so the new list is inserted before
+ * Replace the Qry:tokens elements of an existing selection with a new token list,
+ * keeping the rest (defaultHint, localDimension) intact. With a usage only the
+ * tokens of that list are replaced and those of the other list stay. Tokens sit
+ * between defaultHint and localDimension, so the new list is inserted before
  * localDimension (or before the closing tag if none is present).
  */
-export function setTokensInSelection(selection: string, newTokens: string): string {
-  const stripped = selection.replace(/<Qry:tokens\b[^>]*?(\/>|>[\s\S]*?<\/Qry:tokens>)/g, '');
+export function setTokensInSelection(selection: string, newTokens: string, usage?: TokenUsage): string {
+  let expanded = selection;
+  if (!selection.endsWith('</Qry:selections>')) expanded = selection.replace(/\/>$/, '></Qry:selections>');
+  const stripped = expanded.replace(TOKEN_RE, (token) => (usage && tokenUsageOf(token) !== usage ? token : ''));
   const locIdx = stripped.indexOf('<Qry:localDimension');
   if (locIdx >= 0) {
     return stripped.slice(0, locIdx) + newTokens + '\n  ' + stripped.slice(locIdx);
@@ -1134,24 +1229,136 @@ export function setTokensInSelection(selection: string, newTokens: string): stri
   return stripped.slice(0, closeIdx) + newTokens + '\n' + stripped.slice(closeIdx);
 }
 
-/**
- * Set the asFilter selection for a characteristic to the given token list. If a
- * selection already exists it keeps its structure (localDimension) and only its
- * tokens are replaced; otherwise a fresh selection is inserted before
- * `</Qry:filter>`.
- */
-function upsertFilterSelection(doc: string, iobj: string, tokens: string): string {
-  const existing = findFilterSelection(
-    doc,
-    (ot) => ot.includes(`infoObject="${iobj}"`) && ot.includes('usageType="asFilter"')
-  );
-  if (existing) {
-    const updated = setTokensInSelection(existing.full, tokens);
-    return doc.slice(0, existing.start) + updated + doc.slice(existing.end);
+type FilterSelectionHit = { full: string; start: number; end: number; usage: string };
+
+/** The selections of one characteristic in the query's own filter. */
+function filterSelectionsOf(doc: string, iobj: string): { axis?: FilterSelectionHit; fixed?: FilterSelectionHit } {
+  const region = locateFilterRegion(doc, 'selection lookup');
+  const sub = doc.slice(region.start, region.end);
+  const out: { axis?: FilterSelectionHit; fixed?: FilterSelectionHit } = {};
+  const re = /<Qry:selections\b[^>]*?(\/>|>[\s\S]*?<\/Qry:selections>)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(sub)) !== null) {
+    const openTag = m[0].match(/^<Qry:selections\b[^>]*?\/?>/)?.[0] ?? m[0];
+    if (!openTag.includes(`infoObject="${iobj}"`)) continue;
+    const usage = openTag.match(/\busageType="([^"]+)"/)?.[1] ?? 'asFilter';
+    const hit = { full: m[0], start: region.start + m.index, end: region.start + m.index + m[0].length, usage };
+    if (usage === 'asFilter') out.fixed ??= hit;
+    else out.axis ??= hit;
   }
-  const vid = allocateVirtualId(doc);
-  const selFragment = buildFilterSelection(vid, iobj, tokens);
-  return insertIntoFilter(doc, selFragment, 'filter selection insertion');
+  return out;
+}
+
+const NEEDS_LAYOUT =
+  'Default values need the characteristic in the rows, columns or free characteristics; add it there first (layout, target "free").';
+
+/**
+ * Set or clear the tokens of one list for a characteristic. A characteristic of
+ * the layout has one selection for both lists: it is "asStartValue" without fixed
+ * values and "asStartValueAndFilter" with them. A characteristic outside the
+ * layout has an "asFilter" selection with its own dimension, which exists only as
+ * long as it has values. tokens === null clears the list.
+ */
+export function applyFilterTokens(doc: string, iobj: string, usage: TokenUsage, tokens: string | null): string {
+  const { axis, fixed } = filterSelectionsOf(doc, iobj);
+  if (usage === 'asStartValue') {
+    if (!axis) throw new Error(`${NEEDS_LAYOUT} ('${iobj}')`);
+    if (tokens === null && !(axis.full.match(TOKEN_RE) ?? []).some((t) => tokenUsageOf(t) === 'asStartValue')) {
+      throw new Error(`No default values found for InfoObject '${iobj}'.`);
+    }
+    return doc.slice(0, axis.start) + setTokensInSelection(axis.full, tokens ?? '', 'asStartValue') + doc.slice(axis.end);
+  }
+  // A fixed filter kept in a selection of its own stays there.
+  if (fixed) {
+    if (tokens === null) return doc.slice(0, fixed.start) + doc.slice(fixed.end);
+    return doc.slice(0, fixed.start) + setTokensInSelection(fixed.full, tokens, 'asFilter') + doc.slice(fixed.end);
+  }
+  if (axis) {
+    if (tokens === null && axis.usage !== 'asStartValueAndFilter') {
+      throw new Error(`No asFilter selection found for InfoObject '${iobj}'.`);
+    }
+    const updated = setTokensInSelection(axis.full, tokens ?? '', 'asFilter').replace(
+      /^(<Qry:selections\b[^>]*?\busageType=")[^"]*"/,
+      `$1${tokens === null ? 'asStartValue' : 'asStartValueAndFilter'}"`
+    );
+    return doc.slice(0, axis.start) + updated + doc.slice(axis.end);
+  }
+  if (tokens === null) throw new Error(`No asFilter selection found for InfoObject '${iobj}'.`);
+  return insertIntoFilter(doc, buildFilterSelection(allocateVirtualId(doc), iobj, tokens), 'filter selection insertion');
+}
+
+/**
+ * Name the hierarchy of a node filter on the characteristic itself, as the modeling
+ * tools do; without it the save reports inconsistent hierarchy settings. A hierarchy
+ * the characteristic already carries stays, and whether it is displayed is not touched.
+ */
+export function assignFilterHierarchy(doc: string, iobj: string, hierarchy: string): string {
+  let start: number;
+  let end: number;
+  const dim = matchDimensionElement(doc, iobj);
+  if (dim) {
+    ({ start, end } = dim);
+  } else {
+    const fixed = filterSelectionsOf(doc, iobj).fixed;
+    const at = fixed ? fixed.full.indexOf('<Qry:localDimension') : -1;
+    const close = fixed ? fixed.full.indexOf('</Qry:localDimension>') : -1;
+    if (!fixed || at < 0 || close < 0) return doc;
+    start = fixed.start + at;
+    end = fixed.start + close;
+  }
+  const block = doc.slice(start, end);
+  const hier = /<Qry:hierarchy\b[^>]*?(\/>|>[\s\S]*?<\/Qry:hierarchy>)/.exec(block);
+  if (!hier) return doc;
+  const name = /<Qry:name\b[^>]*?(\/>|>[\s\S]*?<\/Qry:name>)/.exec(hier[0]);
+  if (name && /<Qry:value>[^<]+<\/Qry:value>/.test(name[0])) return doc;
+  const nameEl = `<Qry:name><Qry:type>Value</Qry:type><Qry:value>${escapeXml(hierarchy.toUpperCase())}</Qry:value></Qry:name>`;
+  let updated: string;
+  if (name) {
+    updated = hier[0].slice(0, name.index) + nameEl + hier[0].slice(name.index + name[0].length);
+  } else if (hier[0].endsWith('/>')) {
+    updated = `${hier[0].slice(0, -2)}>${nameEl}</Qry:hierarchy>`;
+  } else {
+    const open = hier[0].indexOf('>') + 1;
+    updated = hier[0].slice(0, open) + nameEl + hier[0].slice(open);
+  }
+  return doc.slice(0, start + hier.index) + updated + doc.slice(start + hier.index + hier[0].length);
+}
+
+/** The key figure selection of the filter, if the query has one. */
+function findKeyFigureFilter(doc: string): { full: string; start: number; end: number } | null {
+  return findFilterSelection(doc, (ot) => ot.includes('xsi:type="Qry:KeyFigureFilterSelection"'));
+}
+
+function buildKeyFigureFilter(vid: string, kyf: string, description: string): string {
+  return `<Qry:selections xsi:type="Qry:KeyFigureFilterSelection" id="${vid}" infoObject="${KYF_FILTER}" usageType="asFilter">
+  <Qry:defaultHint>
+    <Qry:type>InfoObject</Qry:type>
+    <Qry:value>${KYF_FILTER}</Qry:value>
+  </Qry:defaultHint>
+  <Qry:tokens xsi:type="Qry:SelectionRange" selectionType="keyFigure" fromValueDesc="${escapeXml(description)}" operator="Equal">
+    <Qry:fromValue>
+      <Qry:type>Value</Qry:type>
+      <Qry:value>${kyf}</Qry:value>
+    </Qry:fromValue>
+  </Qry:tokens>
+</Qry:selections>`;
+}
+
+/** Variable component ids a fragment refers to. */
+function variableIdsIn(fragment: string): string[] {
+  return [
+    ...[...fragment.matchAll(/\b(?:variable|shiftVariable|fromShiftVariable|toShiftVariable)="([^"]+)"/g)].map((m) => m[1]),
+    ...[...fragment.matchAll(/<Qry:variable>([^<]+)<\/Qry:variable>/g)].map((m) => m[1]),
+  ];
+}
+
+/** Drop embedded variables nothing in the document refers to any more. */
+function dropUnreferencedVariables(doc: string, candidateIds: Iterable<string>): string {
+  for (const id of new Set(candidateIds)) {
+    const without = removeSubComponentById(doc, id);
+    if (without !== doc && !without.includes(id)) doc = without;
+  }
+  return doc;
 }
 
 /** True if a Qry:subComponents element with the given id already exists. */
@@ -1250,11 +1457,93 @@ export async function resolveVariable(client: BwClient, variableName: string): P
   return { componentId, characteristic, subComponentXml, extraSubComponents };
 }
 
+/** Names of the variables one filter operation refers to, node variable excluded. */
+function variablesOfFilterOperation(op: FilterOperation): string[] {
+  const names: string[] = [];
+  if (op.variable_name) names.push(op.variable_name);
+  for (const v of op.variables ?? []) names.push(v.name);
+  for (const v of op.values ?? []) {
+    if (v.variable) names.push(v.variable);
+    if (v.high_variable) names.push(v.high_variable);
+  }
+  return names;
+}
+
+export function checkFilterOperation(op: FilterOperation): void {
+  const usage = op.usage ?? 'filter';
+  if (usage !== 'filter' && usage !== 'default') {
+    throw new Error(`Invalid usage '${op.usage}' (expected filter or default).`);
+  }
+  const what = `${op.action} on '${op.infoobject ?? op.variable_name ?? op.key_figure ?? ''}'`;
+  if (op.action === 'set_key_figure') {
+    if (!op.key_figure) throw new Error('set_key_figure requires a key_figure.');
+    if (usage === 'default') throw new Error('A key figure is restricted in the fixed filter only, not in the default values.');
+    return;
+  }
+  if (op.action === 'remove') {
+    if (!op.infoobject) throw new Error('remove requires an infoobject.');
+    return;
+  }
+  if (op.action !== 'set_values' && op.action !== 'set_variable') {
+    throw new Error(`Invalid action '${op.action}' (expected set_values, set_variable, set_key_figure, or remove).`);
+  }
+  if (op.action === 'set_variable' && !op.variable_name) throw new Error('set_variable requires a variable_name.');
+  if (op.action === 'set_values') {
+    if (!op.infoobject) throw new Error('set_values requires an infoobject.');
+    const count = (op.values?.length ?? 0) + (op.variables?.length ?? 0) + (op.node_variable ? 1 : 0);
+    if (count === 0) {
+      throw new Error(`set_values on '${op.infoobject}' requires values, variables or a node_variable.`);
+    }
+  }
+  if (op.infoobject?.toUpperCase() === KYF_FILTER) {
+    throw new Error(`${what}: a key figure is restricted with set_key_figure.`);
+  }
+  if (op.node_variable && !op.hierarchy) {
+    throw new Error(`${what}: node_variable requires the hierarchy it selects nodes of.`);
+  }
+  checkSelectionTokens(what, op, usage === 'default');
+}
+
+/** The rules the selection dialog of the modeling tools enforces on values and variables. */
+function checkSelectionTokens(
+  what: string,
+  spec: { values?: FilterValue[]; variables?: FilterVariableRef[]; hierarchy?: string },
+  defaultValues = false
+): void {
+  const checkOperator = (operator: string | undefined, where: string) => {
+    if (operator === undefined) return;
+    if (!(FILTER_OPERATORS as readonly string[]).includes(operator)) {
+      throw new Error(`${what}: invalid operator '${operator}' on ${where} (expected ${FILTER_OPERATORS.join(', ')}).`);
+    }
+    if (operator === 'ContainsPattern' && defaultValues) {
+      throw new Error(`${what}: a pattern cannot be a default value.`);
+    }
+  };
+  for (const v of spec.values ?? []) {
+    const isInterval = (v.high !== undefined && v.high !== '') || !!v.high_variable;
+    if (!isInterval) checkOperator(v.operator, `value '${v.value}'`);
+    if (spec.hierarchy && (v.operator || v.variable || v.high_variable)) {
+      throw new Error(`${what}: a hierarchy node is restricted by its name only, without operator or variable bound.`);
+    }
+    if (v.offset !== undefined && !v.variable) throw new Error(`${what}: "offset" needs "variable" as the lower bound.`);
+    if (v.high_offset !== undefined && !v.high_variable) throw new Error(`${what}: "high_offset" needs "high_variable".`);
+  }
+  for (const v of spec.variables ?? []) {
+    if (!v.name) throw new Error(`${what}: each entry of "variables" requires a name.`);
+    checkOperator(v.operator, `variable '${v.name}'`);
+    if (v.operator === 'ContainsPattern') throw new Error(`${what}: a variable cannot be compared by pattern.`);
+    if (v.exclude && v.operator && v.operator !== 'Equal') {
+      throw new Error(`${what}: an excluded variable keeps the operator Equal.`);
+    }
+  }
+}
+
 /**
- * bw_update_query_filter — set or remove fixed restrictions (single values,
- * intervals, exclusions) and variable references on characteristics of an
- * existing BW Query. All operations are applied in one read-modify-write save
- * cycle (one PUT).
+ * bw_update_query_filter — set or remove the restrictions of a query: the fixed
+ * filter and the default values of a characteristic (single values with an
+ * operator, intervals, exclusions, hierarchy nodes, variables with offset) and
+ * the key figure of a query without a key figure structure. All operations are
+ * applied in one read-modify-write save cycle (one PUT).
  */
 export async function bwUpdateQueryFilter(
   client: BwClient,
@@ -1264,82 +1553,135 @@ export async function bwUpdateQueryFilter(
   if (!Array.isArray(ops) || ops.length === 0) {
     throw new Error('operations must be a non-empty array.');
   }
-  for (const op of ops) {
-    if (op.action === 'set_values') {
-      if (!op.infoobject) throw new Error('set_values requires an infoobject.');
-      if (!Array.isArray(op.values) || op.values.length === 0) {
-        throw new Error(`set_values on '${op.infoobject}' requires a non-empty values array.`);
-      }
-    } else if (op.action === 'set_variable') {
-      if (!op.variable_name) throw new Error('set_variable requires a variable_name.');
-    } else if (op.action === 'remove') {
-      if (!op.infoobject) throw new Error('remove requires an infoobject.');
-    } else {
-      throw new Error(`Invalid action '${op.action}' (expected set_values, set_variable, or remove).`);
-    }
-  }
+  for (const op of ops) checkFilterOperation(op);
 
   // Resolve every referenced variable up front: the mutate callback is synchronous
   // but variable resolution needs HTTP GETs. Each distinct variable is fetched once.
   const resolvedVars = new Map<string, ResolvedVariable>();
+  const resolve = async (name: string): Promise<ResolvedVariable> => {
+    const key = name.toUpperCase();
+    if (!resolvedVars.has(key)) resolvedVars.set(key, await resolveVariable(client, name));
+    return resolvedVars.get(key)!;
+  };
   for (const op of ops) {
-    if (op.action === 'set_variable') {
-      const key = op.variable_name!.toLowerCase();
-      if (!resolvedVars.has(key)) {
-        resolvedVars.set(key, await resolveVariable(client, op.variable_name!));
+    for (const name of variablesOfFilterOperation(op)) {
+      const resolved = await resolve(name);
+      const selectionType = variableSelectionType(resolved.subComponentXml);
+      if (selectionType === 'nodes') {
+        throw new Error(`Variable '${name.toUpperCase()}' is a hierarchy node variable; pass it as node_variable with its hierarchy.`);
+      }
+      const ref = op.variables?.find((v) => v.name.toUpperCase() === name.toUpperCase());
+      if (ref?.exclude && selectionType === 'table') {
+        throw new Error(`Variable '${name.toUpperCase()}' is a precalculated value set and cannot be excluded.`);
+      }
+    }
+    if (op.node_variable) {
+      const resolved = await resolve(op.node_variable);
+      const name = op.node_variable.toUpperCase();
+      if (variableSelectionType(resolved.subComponentXml) !== 'nodes') {
+        throw new Error(`Variable '${name}' is not a hierarchy node variable; node_variable needs one.`);
+      }
+      if (op.infoobject && resolved.characteristic !== op.infoobject.toUpperCase()) {
+        throw new Error(`Variable '${name}' is defined on '${resolved.characteristic}', not on '${op.infoobject.toUpperCase()}'.`);
       }
     }
   }
+  const variableIds = new Map([...resolvedVars].map(([name, v]) => [name, v.componentId] as const));
+
+  // Hierarchy nodes are checked the way a member restriction checks them.
+  const nodeChecks = ops
+    .filter((op) => op.hierarchy && (op.values ?? []).length > 0)
+    .map((op) => ({
+      action: 'add_key_figure',
+      restrictions: [{ infoobject: op.infoobject!, hierarchy: op.hierarchy, values: op.values }],
+    })) as unknown as KeyFigureOperation[];
+  if (nodeChecks.length > 0) await checkHierarchyNodes(client, args.query_name, 'key_figures', nodeChecks);
 
   const summary: string[] = [];
   const mutate = (xml: string): string => {
     let doc = xml;
-    for (const op of ops) {
-      if (op.action === 'set_values') {
-        const iobj = op.infoobject!.toUpperCase();
-        const tokens = op.values!.map(buildFilterToken).join('\n  ');
-        doc = upsertFilterSelection(doc, iobj, tokens);
-        summary.push(`set ${op.values!.length} value(s) on ${iobj}`);
-      } else if (op.action === 'set_variable') {
-        const resolved = resolvedVars.get(op.variable_name!.toLowerCase())!;
-        // A provider with field-based names carries the characteristic under another name than
-        // the variable's reference characteristic, so a given infoobject wins.
-        const iobj = (op.infoobject ?? resolved.characteristic).toUpperCase();
-        // Embed the variable definition (and its transitive references) as
-        // subComponents before mainComponent, skipping any already present.
-        if (!hasSubComponentId(doc, resolved.componentId)) {
-          doc = insertSubComponent(doc, resolved.subComponentXml);
-        }
-        for (const extra of resolved.extraSubComponents) {
-          if (!hasSubComponentId(doc, extra.id)) {
-            doc = insertSubComponent(doc, extra.xml);
-          }
-        }
-        const tokens = buildVariableToken(resolved.componentId);
-        doc = upsertFilterSelection(doc, iobj, tokens);
-        summary.push(`set variable ${op.variable_name!.toUpperCase()} on ${iobj}`);
-      } else if (op.action === 'remove') {
-        const iobj = op.infoobject!.toUpperCase();
-        const found = findFilterSelection(
-          doc,
-          (ot) => ot.includes(`infoObject="${iobj}"`) && ot.includes('usageType="asFilter"')
-        );
-        if (!found) {
-          throw new Error(`No asFilter selection found for InfoObject '${iobj}'.`);
-        }
-        // Capture variable ids referenced by this selection before removing it.
-        const varIds = [...found.full.matchAll(/\bvariable="([^"]+)"/g)].map((m) => m[1]);
-        doc = doc.slice(0, found.start) + doc.slice(found.end);
-        // Drop the variable subComponent when no remaining token references it.
-        // This scan stays document-wide on purpose: member groups elsewhere can
-        // also reference a variable by id.
-        for (const varId of varIds) {
-          if (!new RegExp(`\\bvariable="${escapeRegex(varId)}"`).test(doc)) {
-            doc = removeSubComponentById(doc, varId);
-          }
-        }
-        summary.push(`remove filter on ${iobj}`);
+    const embed = (name: string): string => {
+      const resolved = resolvedVars.get(name.toUpperCase())!;
+      if (!hasSubComponentId(doc, resolved.componentId)) doc = insertSubComponent(doc, resolved.subComponentXml);
+      for (const extra of resolved.extraSubComponents) {
+        if (!hasSubComponentId(doc, extra.id)) doc = insertSubComponent(doc, extra.xml);
       }
+      return resolved.componentId;
+    };
+    const selectionTypeOf = (name: string) => variableSelectionType(resolvedVars.get(name.toUpperCase())!.subComponentXml);
+    for (const op of ops) {
+      const usage: TokenUsage = op.usage === 'default' ? 'asStartValue' : 'asFilter';
+      const list = usage === 'asFilter' ? 'filter' : 'default values';
+      if (op.action === 'set_key_figure') {
+        const kyf = op.key_figure!.toUpperCase();
+        if (findKeyFigureStructure(doc)) {
+          throw new Error(
+            `The query has a key figure structure; a key figure in the filter is possible only without one. ` +
+            `Restrict the members of the structure instead.`
+          );
+        }
+        const existing = findKeyFigureFilter(doc);
+        const selection = buildKeyFigureFilter(
+          existing?.full.match(/^<Qry:selections\b[^>]*?\bid="([^"]+)"/)?.[1] ?? allocateVirtualId(doc),
+          kyf,
+          op.description ?? kyf
+        );
+        doc = existing
+          ? doc.slice(0, existing.start) + selection + doc.slice(existing.end)
+          : insertIntoFilter(doc, selection, 'key figure filter insertion');
+        summary.push(`set key figure ${kyf} in the filter`);
+        continue;
+      }
+      if (op.action === 'remove' && op.infoobject!.toUpperCase() === KYF_FILTER) {
+        const existing = findKeyFigureFilter(doc);
+        if (!existing) throw new Error('The filter has no key figure restriction.');
+        doc = doc.slice(0, existing.start) + doc.slice(existing.end);
+        summary.push('remove key figure from the filter');
+        continue;
+      }
+
+      const iobj = (op.infoobject ?? resolvedVars.get(op.variable_name!.toUpperCase())!.characteristic).toUpperCase();
+      const before = filterSelectionsOf(doc, iobj);
+      const replaced = [before.axis?.full ?? '', before.fixed?.full ?? '']
+        .flatMap((s) => s.match(TOKEN_RE) ?? [])
+        .filter((t) => tokenUsageOf(t) === usage);
+
+      if (op.action === 'remove') {
+        doc = applyFilterTokens(doc, iobj, usage, null);
+        summary.push(`remove ${list} on ${iobj}`);
+      } else {
+        const tokens: string[] = [];
+        for (const v of op.values ?? []) {
+          if (v.variable) embed(v.variable);
+          if (v.high_variable) embed(v.high_variable);
+          tokens.push(
+            op.hierarchy
+              ? buildNodeToken(v, op.hierarchy).replace('usageType="asFilter"', `usageType="${usage}"`)
+              : buildFilterToken(v, usage, variableIds)
+          );
+        }
+        if (op.variable_name) {
+          tokens.push(buildVariableToken(embed(op.variable_name), usage, {}, selectionTypeOf(op.variable_name)));
+        }
+        for (const v of op.variables ?? []) {
+          tokens.push(buildVariableToken(embed(v.name), usage, v, selectionTypeOf(v.name)));
+        }
+        if (op.node_variable) {
+          tokens.push(
+            buildNodeVariableToken(embed(op.node_variable), op.hierarchy!).replace('usageType="asFilter"', `usageType="${usage}"`)
+          );
+        }
+        doc = applyFilterTokens(doc, iobj, usage, tokens.join('\n  '));
+        if (op.hierarchy) doc = assignFilterHierarchy(doc, iobj, op.hierarchy);
+        const parts = [
+          (op.values?.length ?? 0) > 0 ? `${op.values!.length} value(s)` : '',
+          ...[op.variable_name, ...(op.variables ?? []).map((v) => v.name), op.node_variable]
+            .filter((n): n is string => !!n)
+            .map((n) => `variable ${n.toUpperCase()}`),
+        ].filter(Boolean);
+        summary.push(`set ${parts.join(', ')} on ${iobj}${usage === 'asStartValue' ? ' as default' : ''}`);
+      }
+      doc = dropUnreferencedVariables(doc, replaced.flatMap(variableIdsIn));
     }
     return doc;
   };
@@ -1358,6 +1700,8 @@ export async function bwUpdateQueryFilter(
 export interface KeyFigureRestriction {
   infoobject: string;
   values?: FilterValue[];
+  /** Variables restricting the characteristic, next to or instead of values. */
+  variables?: FilterVariableRef[];
   /** Hierarchy the values are nodes of; also the hierarchy of node_variable. */
   hierarchy?: string;
   /** Hierarchy node variable restricting the characteristic (requires hierarchy). */
@@ -1578,6 +1922,7 @@ const TEXT_NODE_TO_VALUE = `<Qry:toValue internalValue="${TEXT_NODE}">
  * value in the tree) has no toValue and carries the value's internal key.
  */
 export function buildNodeToken(v: FilterValue, hierarchy: string): string {
+  const node = v.value ?? '';
   if (v.high !== undefined && v.high !== '') {
     throw new Error(`Hierarchy node '${v.value}' cannot carry a high value: a node restriction is never an interval.`);
   }
@@ -1587,9 +1932,9 @@ export function buildNodeToken(v: FilterValue, hierarchy: string): string {
   const fromDescAttr = v.description !== undefined ? ` fromValueDesc="${escapeXml(v.description)}"` : '';
   const toValue = v.value_node ? '' : `\n      ${TEXT_NODE_TO_VALUE}`;
   return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes"${fromDescAttr} hierarchyDateTo="00000000" hierarchyDateToFlag="Blank" hierarchyName="${escapeXml(hierarchy)}" hierarchyNameFlag="Value" hierarchyVersion="" hierarchyVersionFlag="Blank" operator="Equal">
-      <Qry:fromValue internalValue="${escapeXml(v.internal_value ?? v.value)}">
+      <Qry:fromValue internalValue="${escapeXml(v.internal_value ?? node)}">
         <Qry:type>Value</Qry:type>
-        <Qry:value>${escapeXml(v.value)}</Qry:value>
+        <Qry:value>${escapeXml(node)}</Qry:value>
       </Qry:fromValue>${toValue}
     </Qry:tokens>`;
 }
@@ -1626,28 +1971,106 @@ function checkRestriction(r: KeyFigureRestriction, allowEmpty: boolean): boolean
     throw new Error('A restriction cannot target 1KYFNM: the key figure of a member is not a characteristic restriction.');
   }
   const hasValues = Array.isArray(r.values) && r.values.length > 0;
+  const hasVariables = Array.isArray(r.variables) && r.variables.length > 0;
   if (r.node_variable && !r.hierarchy) {
     throw new Error(`Restriction on '${r.infoobject}': node_variable requires the hierarchy it selects nodes of.`);
   }
-  if (!hasValues && !r.node_variable) {
+  if (!hasValues && !hasVariables && !r.node_variable) {
     if (allowEmpty) return true;
-    throw new Error(`Restriction on '${r.infoobject}' requires a non-empty values array or a node_variable.`);
+    throw new Error(`Restriction on '${r.infoobject}' requires values, variables or a node_variable.`);
   }
+  checkSelectionTokens(`Restriction on '${r.infoobject}'`, r);
   return false;
 }
 
+/** The variables of a set of restrictions, resolved: component ids, token types and definitions to embed. */
+export interface RestrictionVariables {
+  ids: Map<string, string>;
+  selectionTypes: Map<string, string>;
+  definitions: ResolvedVariable[];
+}
+
+export const NO_RESTRICTION_VARIABLES: RestrictionVariables = { ids: new Map(), selectionTypes: new Map(), definitions: [] };
+
 /**
- * Build the restriction group for one characteristic. nodeVariables maps a node
- * variable name (upper case) to the component id it is embedded under.
+ * Resolve every variable the restrictions name. A node variable must be one and sit on
+ * the restricted characteristic; a variable among the values must not be a node variable.
  */
-function buildRestrictionGroup(r: KeyFigureRestriction, nodeVariables: Map<string, string>): string {
-  const iobj = r.infoobject.toUpperCase();
-  const tokens = (r.values ?? []).map((v) => (r.hierarchy ? buildNodeToken(v, r.hierarchy) : buildFilterToken(v)));
-  if (r.node_variable) {
-    const componentId = nodeVariables.get(r.node_variable.toUpperCase());
-    if (!componentId) throw new Error(`Node variable '${r.node_variable.toUpperCase()}' was not resolved.`);
-    tokens.push(buildNodeVariableToken(componentId, r.hierarchy!));
+export async function resolveRestrictionVariables(
+  client: BwClient,
+  restrictions: KeyFigureRestriction[]
+): Promise<RestrictionVariables> {
+  const out: RestrictionVariables = { ids: new Map(), selectionTypes: new Map(), definitions: [] };
+  const resolved = new Map<string, ResolvedVariable>();
+  const resolve = async (raw: string): Promise<ResolvedVariable> => {
+    const name = raw.toUpperCase();
+    let v = resolved.get(name);
+    if (!v) {
+      v = await resolveVariable(client, name);
+      resolved.set(name, v);
+      out.ids.set(name, v.componentId);
+      out.selectionTypes.set(name, variableSelectionType(v.subComponentXml));
+      out.definitions.push(v);
+    }
+    return v;
+  };
+  for (const r of restrictions) {
+    const iobj = r.infoobject.toUpperCase();
+    if (r.node_variable) {
+      const name = r.node_variable.toUpperCase();
+      const v = await resolve(name);
+      if (out.selectionTypes.get(name) !== 'nodes') {
+        throw new Error(`Variable '${name}' is not a hierarchy node variable; node_variable needs one.`);
+      }
+      if (v.characteristic !== iobj) {
+        throw new Error(`Variable '${name}' is defined on '${v.characteristic}', not on '${iobj}'.`);
+      }
+    }
+    const refs = [
+      ...(r.variables ?? []).map((ref) => ({ name: ref.name, exclude: ref.exclude })),
+      ...(r.values ?? []).flatMap((v) => [v.variable, v.high_variable]).filter((n): n is string => !!n).map((n) => ({ name: n, exclude: false })),
+    ];
+    for (const ref of refs) {
+      const name = ref.name.toUpperCase();
+      await resolve(name);
+      const selectionType = out.selectionTypes.get(name);
+      if (selectionType === 'nodes') {
+        throw new Error(`Variable '${name}' is a hierarchy node variable; pass it as node_variable with its hierarchy.`);
+      }
+      if (ref.exclude && selectionType === 'table') {
+        throw new Error(`Variable '${name}' is a precalculated value set and cannot be excluded.`);
+      }
+    }
   }
+  return out;
+}
+
+/** Embed the definitions of resolved variables that the document does not hold yet. */
+export function embedVariableDefinitions(doc: string, definitions: ResolvedVariable[]): string {
+  for (const v of definitions) {
+    if (!hasSubComponentId(doc, v.componentId)) doc = insertSubComponent(doc, v.subComponentXml);
+    for (const extra of v.extraSubComponents) {
+      if (!hasSubComponentId(doc, extra.id)) doc = insertSubComponent(doc, extra.xml);
+    }
+  }
+  return doc;
+}
+
+/** Build the restriction group for one characteristic from its values and resolved variables. */
+function buildRestrictionGroup(r: KeyFigureRestriction, variables: RestrictionVariables): string {
+  const iobj = r.infoobject.toUpperCase();
+  const idOf = (raw: string): string => {
+    const id = variables.ids.get(raw.toUpperCase());
+    if (!id) throw new Error(`Variable '${raw.toUpperCase()}' was not resolved.`);
+    return id;
+  };
+  const tokens = (r.values ?? []).map((v) =>
+    r.hierarchy ? buildNodeToken(v, r.hierarchy) : buildFilterToken(v, 'asFilter', variables.ids)
+  );
+  for (const ref of r.variables ?? []) {
+    tokens.push(buildVariableToken(idOf(ref.name), 'asFilter', ref, variables.selectionTypes.get(ref.name.toUpperCase())));
+  }
+  if (r.node_variable) tokens.push(buildNodeVariableToken(idOf(r.node_variable), r.hierarchy!));
   return `<Qry:groups infoObject="${iobj}">
     ${tokens.join('\n    ')}
   </Qry:groups>`;
@@ -1656,13 +2079,13 @@ function buildRestrictionGroup(r: KeyFigureRestriction, nodeVariables: Map<strin
 /** Build the additional restriction groups (one per characteristic) for a member. */
 export function buildRestrictionGroups(
   restrictions: KeyFigureRestriction[] | undefined,
-  nodeVariables: Map<string, string> = new Map()
+  variables: RestrictionVariables = NO_RESTRICTION_VARIABLES
 ): string {
   if (!restrictions || restrictions.length === 0) return '';
   return restrictions
     .map((r) => {
       checkRestriction(r, false);
-      return `  ${buildRestrictionGroup(r, nodeVariables)}\n`;
+      return `  ${buildRestrictionGroup(r, variables)}\n`;
     })
     .join('');
 }
@@ -1915,7 +2338,7 @@ async function checkHierarchyNodes(
         continue;
       }
       for (const v of r.values ?? []) {
-        const row = checkNode(nodes, cha, r.hierarchy, v.value, v.node_type);
+        const row = checkNode(nodes, cha, r.hierarchy, v.value ?? '', v.node_type);
         v.value = row.name;
         v.internal_value = row.internal;
         v.value_node = !row.textNode;
@@ -1972,22 +2395,22 @@ function buildSelectionMember(
   vid: string,
   descEsc: string,
   restrictions: KeyFigureRestriction[],
-  nodeVariables: Map<string, string>
+  variables: RestrictionVariables
 ): string {
   const first = restrictions[0];
   let hint: string;
-  if (first.values && first.values.length > 0) {
+  if (first.values && first.values.length > 0 && first.values[0].value !== undefined) {
     hint = `<Qry:type>Value</Qry:type>\n    <Qry:value>${escapeXml(first.values[0].value)}</Qry:value>`;
   } else {
-    const name = first.node_variable!.toUpperCase();
-    hint = `<Qry:type>VariableCIN</Qry:type>\n    <Qry:value>${escapeXml(name)}</Qry:value>\n    <Qry:variable>${nodeVariables.get(name)}</Qry:variable>`;
+    const name = (first.values?.[0]?.variable ?? first.variables?.[0]?.name ?? first.node_variable!).toUpperCase();
+    hint = `<Qry:type>VariableCIN</Qry:type>\n    <Qry:value>${escapeXml(name)}</Qry:value>\n    <Qry:variable>${variables.ids.get(name)}</Qry:variable>`;
   }
   return `<Qry:members xsi:type="Qry:MemberSelection" id="${vid}">
   ${descriptionEl(descEsc, true)}
   <Qry:defaultHint>
     ${hint}
   </Qry:defaultHint>
-${buildRestrictionGroups(restrictions, nodeVariables)}</Qry:members>`;
+${buildRestrictionGroups(restrictions, variables)}</Qry:members>`;
 }
 
 /** Build a basic key figure member (MemberSelection with a keyFigure SelectionRange). */
@@ -3191,27 +3614,8 @@ export async function bwUpdateQueryKeyFigures(
     formulaVariables.push(resolved);
   }
 
-  // A node variable in a member restriction is embedded as a subComponent too.
-  const nodeVariables = new Map<string, string>();
-  const nodeVariableDefs: ResolvedVariable[] = [];
-  for (const op of ops) {
-    for (const r of op.restrictions ?? []) {
-      if (!r.node_variable) continue;
-      const name = r.node_variable.toUpperCase();
-      if (nodeVariables.has(name)) continue;
-      const resolved = await resolveVariable(client, name);
-      if (!/<Qry:type>HierarchyNodes<\/Qry:type>/.test(resolved.subComponentXml)) {
-        throw new Error(`Variable '${name}' is not a hierarchy node variable; node_variable needs one.`);
-      }
-      if (resolved.characteristic !== r.infoobject.toUpperCase()) {
-        throw new Error(
-          `Variable '${name}' is defined on '${resolved.characteristic}', not on '${r.infoobject.toUpperCase()}'.`
-        );
-      }
-      nodeVariables.set(name, resolved.componentId);
-      nodeVariableDefs.push(resolved);
-    }
-  }
+  // A variable in a member restriction is embedded as a subComponent too.
+  const restrictionVariables = await resolveRestrictionVariables(client, ops.flatMap((op) => op.restrictions ?? []));
   const switchTargets = await checkHierarchyNodes(client, args.query_name, kind, ops);
 
   const touchedCharacteristics = new Set<string>();
@@ -3220,17 +3624,12 @@ export async function bwUpdateQueryKeyFigures(
   const summary: string[] = [];
   const mutate = (xml: string): string => {
     let doc = xml;
-    for (const v of [...formulaVariables, ...nodeVariableDefs]) {
-      if (!hasSubComponentId(doc, v.componentId)) doc = insertSubComponent(doc, v.subComponentXml);
-      for (const extra of v.extraSubComponents) {
-        if (!hasSubComponentId(doc, extra.id)) doc = insertSubComponent(doc, extra.xml);
-      }
-    }
+    doc = embedVariableDefinitions(doc, [...formulaVariables, ...restrictionVariables.definitions]);
     for (const op of ops) {
       if (op.action === 'add_key_figure') {
         const kyf = op.infoobject!.toUpperCase();
         const descEsc = escapeXml(op.description ?? kyf);
-        const restrictionGroups = buildRestrictionGroups(op.restrictions, nodeVariables);
+        const restrictionGroups = buildRestrictionGroups(op.restrictions, restrictionVariables);
         const vid = allocateVirtualId(doc);
         let memberXml = buildKeyFigureMember(vid, kyf, descEsc, op.description !== undefined, restrictionGroups);
         if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
@@ -3250,7 +3649,7 @@ export async function bwUpdateQueryKeyFigures(
           }
         }
         const descEsc = escapeXml(op.description ?? resolved.description);
-        const restrictionGroups = buildRestrictionGroups(op.restrictions, nodeVariables);
+        const restrictionGroups = buildRestrictionGroups(op.restrictions, restrictionVariables);
         // Warn (but still append — the server allows it) if the component is
         // already referenced by an existing member.
         const dupMemberId = findMemberReferencingComponent(doc, resolved.componentId);
@@ -3359,7 +3758,7 @@ export async function bwUpdateQueryKeyFigures(
         );
       } else if (op.action === 'add_selection') {
         const vid = allocateVirtualId(doc);
-        let memberXml = buildSelectionMember(vid, escapeXml(op.description!), op.restrictions!, nodeVariables);
+        let memberXml = buildSelectionMember(vid, escapeXml(op.description!), op.restrictions!, restrictionVariables);
         if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
         doc = insertCharacteristicMember(doc, memberXml, op.position, 'add_selection');
         summary.push(`add selection member '${op.description}'`);
@@ -3378,7 +3777,7 @@ export async function bwUpdateQueryKeyFigures(
         for (const r of op.restrictions!) {
           const iobj = r.infoobject.toUpperCase();
           const remove = checkRestriction(r, true);
-          updated = setMemberRestrictionGroup(updated, iobj, remove ? '' : buildRestrictionGroup(r, nodeVariables));
+          updated = setMemberRestrictionGroup(updated, iobj, remove ? '' : buildRestrictionGroup(r, restrictionVariables));
           changes.push(remove ? `remove ${iobj}` : `${iobj}${r.hierarchy ? ` in hierarchy ${r.hierarchy.toUpperCase()}` : ''}`);
         }
         doc = doc.slice(0, cdStart + member.start) + updated + doc.slice(cdStart + member.end);
@@ -3462,6 +3861,18 @@ export interface UpdateQuerySettingsArgs {
   description?: string;
   zero_suppression_rows?: boolean;
   zero_suppression_columns?: boolean;
+  /** Which values the zero suppression looks at. */
+  zero_suppression_mode?: string;
+  /** Key date: "system" for the system date, or a fixed date (YYYYMMDD or YYYY-MM-DD). */
+  key_date?: string;
+  /** Variable on 0CALDAY supplying the key date. */
+  key_date_variable?: string;
+  /** Remote access: by OLE DB for OLAP, as Easy Query, by OData. */
+  rfc_enabled?: boolean;
+  easy_query?: boolean;
+  odata_support?: boolean;
+  /** Generate an external SAP HANA view for the query. */
+  hana_view?: boolean;
   result_position_top?: boolean;
   result_position_left?: boolean;
   sign_presentation?: string;
@@ -3618,6 +4029,65 @@ function setQueryDescription(doc: string, descEsc: string): string {
  * be changed.
  */
 export const SIGN_PRESENTATIONS = ['inFrontOf', 'behind', 'inBrackets'];
+export const ZERO_SUPPRESSION_MODES = ['forResultsOnly', 'forAllValues'];
+
+const REMOTE_ACCESS_SWITCHES: [keyof UpdateQuerySettingsArgs, string][] = [
+  ['rfc_enabled', 'rfcEnabled'],
+  ['easy_query', 'easyQuery'],
+  ['odata_support', 'odataSupport'],
+  ['hana_view', 'hanaView'],
+];
+
+/**
+ * The remote access switches the saved query does not carry as requested. The backend drops
+ * one it cannot honour, for example an SAP HANA view on a provider without one, and still
+ * reports the query as consistent.
+ */
+export function remoteAccessNotApplied(savedDoc: string, args: UpdateQuerySettingsArgs): string[] {
+  const start = savedDoc.indexOf('<Qry:mainComponent');
+  const openTag = start < 0 ? '' : savedDoc.slice(start, savedDoc.indexOf('>', start) + 1);
+  const out: string[] = [];
+  for (const [arg, attr] of REMOTE_ACCESS_SWITCHES) {
+    const wanted = args[arg] as boolean | undefined;
+    if (wanted === undefined) continue;
+    const stored = openTag.includes(` ${attr}="true"`);
+    if (stored !== wanted) out.push(arg as string);
+  }
+  return out;
+}
+
+/** A key date as the query stores it (YYYYMMDD), from that form or from YYYY-MM-DD. */
+export function keyDateLiteral(value: string): string {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(value.trim());
+  const valid = m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31;
+  if (!m || !valid) throw new Error(`Invalid key_date '${value}' (expected "system", YYYYMMDD or YYYY-MM-DD).`);
+  return `${m[1]}${m[2]}${m[3]}`;
+}
+
+/**
+ * Replace the key date of the query: the system date, a fixed date, or a variable given by
+ * name and component id. Returns the document and the id of the variable it referenced before.
+ */
+export function setQueryKeyDate(
+  doc: string,
+  keyDate: { kind: 'system' } | { kind: 'fixed'; date: string } | { kind: 'variable'; name: string; componentId: string }
+): { doc: string; previousVariable?: string } {
+  const region = locateMainComponentRegion(doc, 'key date');
+  const sub = doc.slice(region.start, region.end);
+  const m = /<Qry:keyDate\b[^>]*?(\/>|>[\s\S]*?<\/Qry:keyDate>)/.exec(sub);
+  if (!m) throw new Error('The query document has no key date element.');
+  const previousVariable = m[0].match(/<Qry:variable>([^<]+)<\/Qry:variable>/)?.[1];
+  let element: string;
+  if (keyDate.kind === 'system') {
+    element = '<Qry:keyDate default="true"/>';
+  } else if (keyDate.kind === 'fixed') {
+    element = `<Qry:keyDate default="false"><Qry:type>Value</Qry:type><Qry:value>${keyDate.date}</Qry:value></Qry:keyDate>`;
+  } else {
+    element = `<Qry:keyDate default="false"><Qry:type>VariableCIN</Qry:type><Qry:value>${escapeXml(keyDate.name)}</Qry:value><Qry:variable>${keyDate.componentId}</Qry:variable></Qry:keyDate>`;
+  }
+  const at = region.start + m.index;
+  return { doc: doc.slice(0, at) + element + doc.slice(at + m[0].length), previousVariable };
+}
 export const ZERO_PRESENTATION_KINDS = ['withCurrency', 'withoutCurrency', 'asSpace', 'custom'];
 
 /** The literal as the model spells it. BW replaces a literal it does not know with the default and reports success. */
@@ -3641,6 +4111,23 @@ export async function bwUpdateQuerySettings(
   const bool = (b: boolean) => (b ? 'true' : 'false');
   const applied: string[] = [];
 
+  if (args.key_date !== undefined && args.key_date_variable !== undefined) {
+    throw new Error('Give either key_date or key_date_variable, not both.');
+  }
+  const fixedKeyDate = args.key_date !== undefined && args.key_date.toLowerCase() !== 'system' ? keyDateLiteral(args.key_date) : undefined;
+  let keyDateVariable: ResolvedVariable | undefined;
+  if (args.key_date_variable !== undefined) {
+    keyDateVariable = await resolveVariable(client, args.key_date_variable);
+    if (keyDateVariable.characteristic !== '0CALDAY') {
+      throw new Error(
+        `Variable '${args.key_date_variable.toUpperCase()}' is defined on '${keyDateVariable.characteristic}'; the key date takes a variable on 0CALDAY.`
+      );
+    }
+    if (variableSelectionType(keyDateVariable.subComponentXml) !== 'areaSelection' || !/<Qry:represents>SingleValue<\/Qry:represents>/.test(keyDateVariable.subComponentXml)) {
+      throw new Error(`Variable '${args.key_date_variable.toUpperCase()}' is not a single value variable; the key date needs one.`);
+    }
+  }
+
   const applyHierarchy = (doc: string, tag: string, h: HierarchyDisplay, context: string): string => {
     const attrs: Record<string, string> = {};
     if (h.active !== undefined) attrs['active'] = bool(h.active);
@@ -3663,6 +4150,9 @@ export async function bwUpdateQuerySettings(
     const zs: Record<string, string> = {};
     if (args.zero_suppression_rows !== undefined) zs['rows'] = bool(args.zero_suppression_rows);
     if (args.zero_suppression_columns !== undefined) zs['columns'] = bool(args.zero_suppression_columns);
+    if (args.zero_suppression_mode !== undefined) {
+      zs['mode'] = settingLiteral('zero_suppression_mode', args.zero_suppression_mode, ZERO_SUPPRESSION_MODES);
+    }
     if (Object.keys(zs).length > 0) {
       doc = setSettingElementAttrs(doc, 'zeroSuppression', zs, 'zero suppression');
       applied.push('zero_suppression');
@@ -3720,6 +4210,28 @@ export async function bwUpdateQuerySettings(
       doc = setMainComponentAttr(doc, 'adjustFormatting', bool(args.adjust_formatting));
       applied.push('adjust_formatting');
     }
+    for (const [arg, attr] of REMOTE_ACCESS_SWITCHES) {
+      const value = args[arg] as boolean | undefined;
+      if (value === undefined) continue;
+      doc = setMainComponentAttr(doc, attr, bool(value));
+      applied.push(arg);
+    }
+    if (args.key_date !== undefined || keyDateVariable) {
+      if (keyDateVariable) doc = embedVariableDefinitions(doc, [keyDateVariable]);
+      const result = setQueryKeyDate(
+        doc,
+        keyDateVariable
+          ? { kind: 'variable', name: args.key_date_variable!.toUpperCase(), componentId: keyDateVariable.componentId }
+          : fixedKeyDate
+            ? { kind: 'fixed', date: fixedKeyDate }
+            : { kind: 'system' }
+      );
+      doc = result.doc;
+      if (result.previousVariable && result.previousVariable !== keyDateVariable?.componentId) {
+        doc = dropUnreferencedVariables(doc, [result.previousVariable]);
+      }
+      applied.push('key_date');
+    }
     if (args.used_as_infoprovider !== undefined) {
       doc = setSettingElementAttrs(doc, 'runtimeProperties', { infoProviderSupport: bool(args.used_as_infoprovider) }, 'runtime properties');
       applied.push('used_as_infoprovider');
@@ -3746,10 +4258,21 @@ export async function bwUpdateQuerySettings(
   };
 
   const { messages } = await withQueryDocument(client, args.query_name, mutate, args.transport);
+  let notApplied: string[] = [];
+  if (REMOTE_ACCESS_SWITCHES.some(([arg]) => args[arg] !== undefined)) {
+    const saved = await client.get(`/sap/bw/modeling/query/${bwSeg(args.query_name.toLowerCase())}/a?forceCacheUpdate=true`, queryAccept());
+    notApplied = remoteAccessNotApplied(saved.body, args);
+  }
   return JSON.stringify({
     success: true,
     query_name: args.query_name.toUpperCase(),
-    applied_settings: applied,
+    applied_settings: applied.filter((a) => !notApplied.includes(a)),
+    ...(notApplied.length > 0
+      ? {
+          not_applied: notApplied,
+          note: 'The backend saved the query without these switches; the check messages say why where it gives a reason.',
+        }
+      : {}),
     check_messages: messages,
   });
 }

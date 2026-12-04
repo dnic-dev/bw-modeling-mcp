@@ -9,6 +9,10 @@ import {
   walkMembers,
   renderFormulaNode,
   buildRestrictionGroups,
+  embedVariableDefinitions,
+  resolveRestrictionVariables,
+  NO_RESTRICTION_VARIABLES,
+  RestrictionVariables,
   FormulaNode,
   KeyFigureRestriction,
 } from './query_update.js';
@@ -459,7 +463,7 @@ function dependents(doc: string, cellId: string): CellElement[] {
   return findCells(doc).filter((c) => c.id !== cellId && needle.test(c.full));
 }
 
-function applyOperation(state: { doc: string }, op: CellOperation, reports: CellReport[]): void {
+function applyOperation(state: { doc: string }, op: CellOperation, reports: CellReport[], variables: RestrictionVariables): void {
   const structures = findStructures(state.doc);
   const context = op.action;
   const created: string[] = [];
@@ -511,7 +515,7 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
         type = 'FormulaCell';
       } else {
         vid = allocateVirtualId(state.doc);
-        xml = buildSelectionHelpCell(vid, op.description, op.key_figure!, buildRestrictionGroups(op.restrictions));
+        xml = buildSelectionHelpCell(vid, op.description, op.key_figure!, buildRestrictionGroups(op.restrictions, variables));
         type = 'SelectionCell';
       }
       state.doc = insertCell(state.doc, 'helpCells', xml);
@@ -572,12 +576,16 @@ function locateTarget(doc: string, structures: Structure[], op: CellOperation, c
 }
 
 /** Apply all operations to a query document; exported for offline tests. */
-export function applyCellOperations(doc: string, operations: CellOperation[]): { doc: string; reports: CellReport[] } {
-  const state = { doc };
+export function applyCellOperations(
+  doc: string,
+  operations: CellOperation[],
+  variables: RestrictionVariables = NO_RESTRICTION_VARIABLES
+): { doc: string; reports: CellReport[] } {
+  const state = { doc: embedVariableDefinitions(doc, variables.definitions) };
   const reports: CellReport[] = [];
   operations.forEach((op, i) => {
     try {
-      applyOperation(state, op, reports);
+      applyOperation(state, op, reports, variables);
     } catch (err) {
       throw new Error(`Operation ${i + 1} (${op.action}): ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -588,9 +596,10 @@ export function applyCellOperations(doc: string, operations: CellOperation[]): {
 export async function bwUpdateQueryCells(client: BwClient, args: UpdateQueryCellsArgs): Promise<string> {
   if (!args.query_name) throw new Error('query_name is required.');
   if (!Array.isArray(args.operations) || args.operations.length === 0) throw new Error('operations must be a non-empty array.');
+  const variables = await resolveRestrictionVariables(client, args.operations.flatMap((op) => op.restrictions ?? []));
   let reports: CellReport[] = [];
   const { messages } = await withQueryDocument(client, args.query_name, (xml) => {
-    const result = applyCellOperations(xml, args.operations);
+    const result = applyCellOperations(xml, args.operations, variables);
     reports = result.reports;
     return result.doc;
   }, args.transport);

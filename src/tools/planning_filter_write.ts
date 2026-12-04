@@ -97,7 +97,7 @@ export function applyPlanningFilterOperations(
     if (op.action === 'set_values') {
       if (!op.infoobject || !op.values?.length) throw new Error('set_values needs infoobject and at least one value.');
       const iobj = resolveLevelCharacteristic(op.infoobject, levelCharacteristics);
-      xml = upsertSelection(xml, iobj, op.values.map(buildFilterToken).join('\n  '));
+      xml = upsertSelection(xml, iobj, op.values.map((v) => buildFilterToken(v)).join('\n  '));
       applied.push(`${iobj}: ${op.values.length} value(s)`);
     } else if (op.action === 'set_variable') {
       if (!op.variable_name) throw new Error('set_variable needs variable_name.');

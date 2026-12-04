@@ -3362,10 +3362,12 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_update_query_filter',
       description:
-        'Modify an existing BW Query filter. Supported restrictions: fixed values — single values, ' +
-        'intervals (via "high"), and exclusions (via "exclude") — and reusable variable references ' +
-        '(via "set_variable"). All operations are applied in a single save. ' +
-        'Key figure members are not yet supported. ' +
+        'Modify the filter of an existing BW Query: the fixed filter and the default values of a ' +
+        'characteristic, and the key figure of a query without a key figure structure. A characteristic ' +
+        'is restricted by single values with a comparison operator, intervals (via "high"), exclusions ' +
+        '(via "exclude"), hierarchy nodes (via "hierarchy"), and variables — as the whole restriction, ' +
+        'with an offset, next to fixed values, or as the bounds of an interval. Each operation replaces ' +
+        'one list (usage) of one characteristic. All operations are applied in a single save. ' +
         'All names must be technical names (e.g. "IOBJ_NAME", "QUERY_NAME", "VAR_NAME").',
       inputSchema: {
         type: 'object',
@@ -3386,11 +3388,22 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['set_values', 'set_variable', 'remove'],
+                  enum: ['set_values', 'set_variable', 'set_key_figure', 'remove'],
                   description:
-                    'set_values: set the fixed restriction (single values, intervals, exclusions) for the ' +
-                    'characteristic, replacing any existing filter on it. set_variable: restrict the ' +
-                    'characteristic with a reusable variable (variable_name). remove: delete the filter entirely.',
+                    'set_values: set the restriction of the characteristic from values, variables and/or ' +
+                    'node_variable, replacing what the chosen list held for it. set_variable: restrict the ' +
+                    'characteristic with one reusable variable (variable_name). set_key_figure: restrict the ' +
+                    'whole query to one key figure (key_figure); only for a query without a key figure ' +
+                    'structure. remove: clear the chosen list for the characteristic, or with ' +
+                    'infoobject "1KYFNM" the key figure restriction.',
+                },
+                usage: {
+                  type: 'string',
+                  enum: ['filter', 'default'],
+                  description:
+                    'Which list the operation works on. filter (default): the fixed filter, which the user ' +
+                    'cannot change at runtime. default: the default values, the initial filter state the ' +
+                    'user can change; the characteristic must be in the rows, columns or free characteristics.',
                 },
                 infoobject: {
                   type: 'string',
@@ -3398,19 +3411,98 @@ const TOOL_DEFINITIONS = [
                     'Technical name of the characteristic (e.g. "IOBJ_NAME"). Required for set_values and ' +
                     'remove; for set_variable it is derived from the variable definition and may be omitted.',
                 },
+                hierarchy: {
+                  type: 'string',
+                  description:
+                    'Technical name of a hierarchy of the characteristic (e.g. "HIER_NAME"). With it the ' +
+                    'values are nodes of that hierarchy, checked against it before the save, and the ' +
+                    'hierarchy is assigned to the characteristic if it has none. Required with node_variable.',
+                },
+                node_variable: {
+                  type: 'string',
+                  description: 'Technical name of a hierarchy node variable restricting the characteristic (set_values, needs hierarchy).',
+                },
+                variables: {
+                  type: 'array',
+                  description:
+                    'Variables restricting the characteristic (set_values), alone or next to values. Not for ' +
+                    'hierarchy node variables (node_variable).',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
+                      operator: {
+                        type: 'string',
+                        enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+                        description: 'Comparison with the variable value (default Equal).',
+                      },
+                      offset: {
+                        type: 'integer',
+                        description: 'Offset added to the variable value (e.g. -1 for the previous period).',
+                      },
+                      exclude: {
+                        type: 'boolean',
+                        description: 'If true, the variable value is excluded. Only with the operator Equal.',
+                      },
+                    },
+                    required: ['name'],
+                  },
+                },
+                key_figure: {
+                  type: 'string',
+                  description: 'Technical name of the key figure (required for "set_key_figure", e.g. "KYF_NAME").',
+                },
+                description: {
+                  type: 'string',
+                  description: 'Description shown for key_figure; defaults to its technical name.',
+                },
                 variable_name: {
                   type: 'string',
                   description: 'Technical name of the reusable variable (required for "set_variable", e.g. "VAR_NAME").',
                 },
                 values: {
                   type: 'array',
-                  description: 'Filter values (required for "set_values").',
+                  description:
+                    'Filter values (set_values). With hierarchy, each entry is a node given by "value" alone ' +
+                    '(plus "node_type"); a node cannot be excluded.',
                   items: {
                     type: 'object',
                     properties: {
                       value: {
                         type: 'string',
-                        description: 'External (display) value to filter on (lower bound of an interval).',
+                        description:
+                          'External (display) value to filter on, in the format the characteristic shows it ' +
+                          '(lower bound of an interval). Omitted when "variable" supplies the lower bound.',
+                      },
+                      operator: {
+                        type: 'string',
+                        enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
+                        description:
+                          'Comparison for a single value (default Equal). ContainsPattern takes a pattern with ' +
+                          '"*" and is not available for default values. Not on an interval.',
+                      },
+                      variable: {
+                        type: 'string',
+                        description: 'Variable supplying the lower bound of an interval instead of "value" (e.g. "VAR_NAME").',
+                      },
+                      offset: {
+                        type: 'integer',
+                        description: 'Offset added to "variable" (e.g. -11).',
+                      },
+                      high_variable: {
+                        type: 'string',
+                        description: 'Variable supplying the upper bound of an interval instead of "high".',
+                      },
+                      high_offset: {
+                        type: 'integer',
+                        description: 'Offset added to "high_variable".',
+                      },
+                      node_type: {
+                        type: 'string',
+                        enum: ['text', 'value'],
+                        description:
+                          'With hierarchy: which node is meant when a text node and a characteristic value of ' +
+                          'the hierarchy carry the same name.',
                       },
                       internal_value: {
                         type: 'string',
@@ -3437,7 +3529,6 @@ const TOOL_DEFINITIONS = [
                         description: 'If true, this restriction is an exclusion ("not equal"). Include and exclude entries may be mixed on one characteristic.',
                       },
                     },
-                    required: ['value'],
                   },
                 },
               },
@@ -3698,8 +3789,8 @@ const TOOL_DEFINITIONS = [
                     'Local restrictions on the member. Each entry restricts one characteristic; the value ' +
                     'schema matches bw_update_query_filter set_values. Optional on the add actions; required on ' +
                     '"add_selection" and "set_member_restrictions". On "set_member_restrictions" an entry ' +
-                    'replaces the member\'s restriction on that characteristic, and an entry without values ' +
-                    'and node_variable removes it. A characteristic can be restricted in only one of the two ' +
+                    'replaces the member\'s restriction on that characteristic, and an entry without values, ' +
+                    'variables and node_variable removes it. A characteristic can be restricted in only one of the two ' +
                     'structures of a query.',
                   items: {
                     type: 'object',
@@ -3723,18 +3814,57 @@ const TOOL_DEFINITIONS = [
                           'Hierarchy node variable (type HierarchyNodes) on this characteristic (e.g. "VAR_NAME"); ' +
                           'requires hierarchy. It is embedded in the query on save.',
                       },
+                      variables: {
+                        type: 'array',
+                        description:
+                          'Variables restricting the characteristic, alone or next to values (e.g. the month ' +
+                          'before the one entered: offset -1). They are embedded in the query on save. Not for ' +
+                          'hierarchy node variables.',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
+                            operator: {
+                              type: 'string',
+                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+                              description: 'Comparison with the variable value (default Equal).',
+                            },
+                            offset: { type: 'integer', description: 'Offset added to the variable value (e.g. -1).' },
+                            exclude: { type: 'boolean', description: 'If true, the variable value is excluded. Only with the operator Equal.' },
+                          },
+                          required: ['name'],
+                        },
+                      },
                       values: {
                         type: 'array',
                         description:
-                          'Restriction values (single values, intervals via "high", exclusions via "exclude"), ' +
-                          'or node names when hierarchy is set.',
+                          'Restriction values (single values with an operator, intervals via "high", exclusions ' +
+                          'via "exclude"), or node names when hierarchy is set. An interval can take its bounds ' +
+                          'from variables ("variable", "high_variable") with an offset.',
                         items: {
                           type: 'object',
                           properties: {
                             value: {
                               type: 'string',
-                              description: 'External (display) value (lower bound of an interval).',
+                              description:
+                                'External (display) value (lower bound of an interval). Omitted when "variable" ' +
+                                'supplies the lower bound.',
                             },
+                            operator: {
+                              type: 'string',
+                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
+                              description: 'Comparison for a single value (default Equal). Not on an interval or a node.',
+                            },
+                            variable: {
+                              type: 'string',
+                              description: 'Variable supplying the lower bound of an interval instead of "value" (e.g. "VAR_NAME").',
+                            },
+                            offset: { type: 'integer', description: 'Offset added to "variable" (e.g. -11).' },
+                            high_variable: {
+                              type: 'string',
+                              description: 'Variable supplying the upper bound of an interval instead of "high".',
+                            },
+                            high_offset: { type: 'integer', description: 'Offset added to "high_variable".' },
                             internal_value: {
                               type: 'string',
                               description: 'Internal value for "value". Defaults to value if omitted.',
@@ -3768,7 +3898,6 @@ const TOOL_DEFINITIONS = [
                               description: 'If true, this restriction is an exclusion ("not equal").',
                             },
                           },
-                          required: ['value'],
                         },
                       },
                     },
@@ -3802,8 +3931,8 @@ const TOOL_DEFINITIONS = [
       name: 'bw_update_query_settings',
       description:
         'Change query-level display and behaviour settings of an existing BW Query (description, zero ' +
-        'suppression, result position, sign presentation, zero presentation, universal display hierarchy, ' +
-        'document links, and related flags). Only the provided settings are applied in a single save. ' +
+        'suppression, key date, remote access, result position, sign presentation, zero presentation, universal ' +
+        'display hierarchy, document links, and related flags). Only the provided settings are applied in a single save. ' +
         'The InfoProvider, technical name, and package cannot be changed. ' +
         'All names must be technical names (e.g. "QUERY_NAME").',
       inputSchema: {
@@ -3820,6 +3949,35 @@ const TOOL_DEFINITIONS = [
           description: { type: 'string', description: 'Query description text.' },
           zero_suppression_rows: { type: 'boolean', description: 'Suppress zero-value rows.' },
           zero_suppression_columns: { type: 'boolean', description: 'Suppress zero-value columns.' },
+          zero_suppression_mode: {
+            type: 'string',
+            enum: ['forResultsOnly', 'forAllValues'],
+            description:
+              'What the zero suppression looks at: a row or column goes when its result is zero, or only when ' +
+              'all its values are zero. Kept only while the suppression of rows or columns is on.',
+          },
+          key_date: {
+            type: 'string',
+            description: 'Key date of the query: "system" for the system date, or a fixed date as YYYYMMDD or YYYY-MM-DD.',
+          },
+          key_date_variable: {
+            type: 'string',
+            description:
+              'Single value variable on 0CALDAY that supplies the key date (e.g. "VAR_NAME"). It is embedded in the ' +
+              'query; the variable used before is taken out when nothing else uses it. Not together with key_date.',
+          },
+          rfc_enabled: { type: 'boolean', description: 'Remote access by OLE DB for OLAP.' },
+          easy_query: { type: 'boolean', description: 'Remote access as Easy Query.' },
+          odata_support: {
+            type: 'boolean',
+            description: 'Remote access by OData. Switching it on starts the generation of the gateway service for the query.',
+          },
+          hana_view: {
+            type: 'boolean',
+            description:
+              'External SAP HANA view for the query; needs a provider that has one itself. A remote access switch ' +
+              'the backend does not take over is listed in not_applied.',
+          },
           result_position_top: { type: 'boolean', description: 'Place the result row on top.' },
           result_position_left: { type: 'boolean', description: 'Place the result column on the left.' },
           sign_presentation: {
@@ -3961,20 +4119,57 @@ const TOOL_DEFINITIONS = [
                     type: 'object',
                     properties: {
                       infoobject: { type: 'string', description: 'Characteristic technical name.' },
+                      variables: {
+                        type: 'array',
+                        description:
+                          'Variables restricting the characteristic, alone or next to values (e.g. the month ' +
+                          'before the one entered: offset -1). They are embedded in the query on save. Not for ' +
+                          'hierarchy node variables.',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
+                            operator: {
+                              type: 'string',
+                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+                              description: 'Comparison with the variable value (default Equal).',
+                            },
+                            offset: { type: 'integer', description: 'Offset added to the variable value (e.g. -1).' },
+                            exclude: { type: 'boolean', description: 'If true, the variable value is excluded. Only with the operator Equal.' },
+                          },
+                          required: ['name'],
+                        },
+                      },
                       values: {
                         type: 'array',
                         items: {
                           type: 'object',
                           properties: {
                             value: { type: 'string' },
+                            internal_value: { type: 'string', description: 'Internal value for "value". Defaults to value if omitted.' },
                             high: { type: 'string', description: 'Upper bound of an interval.' },
+                            high_internal_value: { type: 'string', description: 'Internal value for "high". Defaults to high if omitted.' },
                             exclude: { type: 'boolean' },
+                            operator: {
+                              type: 'string',
+                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
+                              description: 'Comparison for a single value (default Equal). Not on an interval or a node.',
+                            },
+                            variable: {
+                              type: 'string',
+                              description: 'Variable supplying the lower bound of an interval instead of "value" (e.g. "VAR_NAME").',
+                            },
+                            offset: { type: 'integer', description: 'Offset added to "variable" (e.g. -11).' },
+                            high_variable: {
+                              type: 'string',
+                              description: 'Variable supplying the upper bound of an interval instead of "high".',
+                            },
+                            high_offset: { type: 'integer', description: 'Offset added to "high_variable".' },
                           },
-                          required: ['value'],
                         },
                       },
                     },
-                    required: ['infoobject', 'values'],
+                    required: ['infoobject'],
                   },
                 },
                 decimals: {
