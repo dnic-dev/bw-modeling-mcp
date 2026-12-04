@@ -885,6 +885,23 @@ function renderQueryText(q: Record<string, unknown>): string {
     }
   }
 
+  const conditions = q['conditions'] as unknown[] ?? [];
+  if (conditions.length > 0) {
+    lines.push('');
+    lines.push(`── Conditions (${conditions.length}) ──`);
+    for (const c of conditions as Record<string, unknown>[]) {
+      const assigned = c['characteristics'] as string[] ?? [];
+      const appliesTo = c['assignment'] === 'individual' ? assigned.join(', ') : s(c['assignment']);
+      lines.push(`  ${s(c['description'])}  active=${bool(c['active'])}  ignoreNulls=${bool(c['ignoreNulls'])}  appliesTo=${appliesTo}`);
+      for (const p of c['parameters'] as Record<string, unknown>[] ?? []) {
+        const val = (v: unknown, isVar: unknown) => (isVar ? `variable ${s(v)}` : s(v));
+        const to = p['toValue'] !== undefined ? ` and ${val(p['toValue'], p['toValueIsVariable'])}` : '';
+        const members = (p['members'] as { id: string; description: string }[]).map((m) => `'${m.description || m.id}'`).join(' × ');
+        lines.push(`    ${members}: ${s(p['operator'])} ${val(p['value'], p['valueIsVariable'])}${to}`);
+      }
+    }
+  }
+
   const hasCells = q['hasCellDefinitions'] as boolean;
   if (hasCells) {
     const gridCells = q['gridCells'] as unknown[] ?? [];
@@ -1221,6 +1238,34 @@ export function parseQueryDocument(
     return exception;
   });
 
+  const conditionsRaw = ensureArray(mainComp['Qry:conditions']) as Record<string, unknown>[];
+  const conditions = conditionsRaw.map((cond) => ({
+    id: (cond['@_id'] as string) ?? '',
+    description: ((cond['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
+    active: cond['@_active'] !== 'false' && cond['@_active'] !== false,
+    ignoreNulls: cond['@_ignoreNulls'] === 'true' || cond['@_ignoreNulls'] === true,
+    assignment: (cond['@_assignment'] as string) ?? 'allIndependently',
+    characteristics: ensureArray(cond['Qry:assignedCharacteristics']).map((c) => String(c)),
+    parameters: (ensureArray(cond['Qry:tokens']) as Record<string, unknown>[]).map((t) => {
+      const fromValue = t['Qry:fromValue'] as Record<string, unknown> | undefined;
+      const toValueNode = t['Qry:toValue'] as Record<string, unknown> | undefined;
+      const members = ['Qry:firstMember', 'Qry:secondMember']
+        .map((tag) => (t[tag] as Record<string, unknown> | undefined)?.['@_member'] as string | undefined)
+        .filter((id): id is string => Boolean(id))
+        .map((id) => ({ id, description: '' }));
+      const parameter: Record<string, unknown> = {
+        members,
+        operator: (t['@_operator'] as string) ?? '',
+        value: String(fromValue?.['Qry:value'] ?? ''),
+      };
+      if (fromValue?.['Qry:type'] === 'VariableCIN') parameter['valueIsVariable'] = true;
+      const toVal = toValueNode?.['Qry:value'];
+      if (toVal !== undefined) parameter['toValue'] = String(toVal);
+      if (toValueNode?.['Qry:type'] === 'VariableCIN') parameter['toValueIsVariable'] = true;
+      return parameter;
+    }),
+  }));
+
   // Step 10: Cell definitions
   const gridCellsRaw = ensureArray(mainComp['Qry:gridCells']) as Record<string, unknown>[];
   const helpCellsRaw = ensureArray(mainComp['Qry:helpCells']) as Record<string, unknown>[];
@@ -1237,7 +1282,7 @@ export function parseQueryDocument(
       collectMembers(ensureArray(n['Qry:childMembers']) as Record<string, unknown>[]);
     }
   };
-  if (hasCellDefinitions || exceptions.length > 0) {
+  if (hasCellDefinitions || exceptions.length > 0 || conditions.length > 0) {
     for (const axis of [...ensureArray(mainComp['Qry:rows']), ...ensureArray(mainComp['Qry:columns'])] as Record<string, unknown>[]) {
       if (axis['@_xsi:type'] === 'Qry:CustomDimension') collectMembers(ensureArray(axis['Qry:members']) as Record<string, unknown>[]);
     }
@@ -1249,6 +1294,11 @@ export function parseQueryDocument(
     ((a?.['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '';
   const firstStructureName = structureName(structureAxes[firstStructureIdx]);
   const secondStructureName = structureName(structureAxes.find((_, i) => i !== firstStructureIdx));
+  for (const cond of conditions) {
+    for (const p of cond.parameters) {
+      for (const m of p['members'] as { id: string; description: string }[]) m.description = structureMemberNames.get(m.id) ?? '';
+    }
+  }
   for (const ex of exceptions) {
     ex['firstStructure'] = firstStructureName;
     if (secondStructureName) ex['secondStructure'] = secondStructureName;
@@ -1361,6 +1411,7 @@ export function parseQueryDocument(
     calculatedMeasures,
     restrictedMeasures,
     exceptions,
+    conditions,
     hasCellDefinitions,
     gridCells,
     helpCells,

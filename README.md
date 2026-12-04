@@ -123,7 +123,7 @@ Details: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it can do
 
-An overview by area. Every tool in detail — parameters, behaviour, and the sequences it belongs in — is in the **[Tools Reference](TOOLS.md)** (180 operations behind 23 focused tools).
+An overview by area. Every tool in detail — parameters, behaviour, and the sequences it belongs in — is in the **[Tools Reference](TOOLS.md)** (181 operations behind 23 focused tools).
 
 <p align="center">
   <picture>

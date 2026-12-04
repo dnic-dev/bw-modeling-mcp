@@ -54,6 +54,7 @@ import { bwUpdateQueryLayout, bwUpdateQueryFilter, bwUpdateQueryKeyFigures, bwUp
 import { bwUpdateQueryCharacteristic, UpdateQueryCharacteristicArgs } from './tools/query_characteristic.js';
 import { bwUpdateQueryCells, UpdateQueryCellsArgs } from './tools/query_cells.js';
 import { bwUpdateQueryExceptions, UpdateQueryExceptionsArgs } from './tools/query_exceptions.js';
+import { bwUpdateQueryConditions, UpdateQueryConditionsArgs } from './tools/query_conditions.js';
 import {
   bwGetCompositeProvider,
   bwCreateCompositeProvider,
@@ -4278,6 +4279,100 @@ const TOOL_DEFINITIONS = [
                     'add_exception only: create one exception per listed member, each evaluated on that member ' +
                     '(and on the defined_on member of the other structure); the member description is appended ' +
                     'to the exception text.',
+                },
+              },
+              required: ['action'],
+            },
+          },
+        },
+        required: ['query_name', 'operations'],
+      },
+    },
+    {
+      name: 'bw_update_query_conditions',
+      description:
+        'Manage the conditions of an existing BW Query: a condition keeps only the rows or columns whose key ' +
+        'figure values meet its parameters, such as the ten largest or everything above a threshold. Add ' +
+        'conditions, change them, and remove them. A parameter looks at one member per structure and compares ' +
+        'it with a value or a formula variable. Members and conditions are addressed by description or id; ' +
+        'bw_get_query lists the existing conditions. All operations are applied in a single save.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query_name: {
+            type: 'string',
+            description: 'Technical name of the query to modify (e.g. "QUERY_NAME").',
+          },
+          transport: {
+            type: 'string',
+            description: 'Transport request number (e.g. DEVK900123). Only needed when the query lives on a transportable package; omit for $TMP queries.',
+          },
+          operations: {
+            type: 'array',
+            description: 'Condition changes, applied in order in one save cycle.',
+            items: {
+              type: 'object',
+              properties: {
+                action: {
+                  type: 'string',
+                  enum: ['add_condition', 'update_condition', 'remove_condition'],
+                  description:
+                    'add_condition: a new condition (description and parameters required). ' +
+                    'update_condition: change the condition given by condition; only the fields passed change, ' +
+                    'parameters replace the whole list. remove_condition: remove that condition.',
+                },
+                condition: {
+                  type: 'string',
+                  description: 'Existing condition by description or id (update_condition, remove_condition).',
+                },
+                description: { type: 'string', description: 'Text of the condition.' },
+                parameters: {
+                  type: 'array',
+                  description: 'One entry per parameter, e.g. TopN 10 on a key figure. Several parameters must all be met.',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      members: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description:
+                          'The structure member the parameter looks at, by description or id. A query with two ' +
+                          'structures needs one member of each.',
+                      },
+                      operator: {
+                        type: 'string',
+                        enum: [
+                          'Equal', 'NotEqualTo', 'LessThan', 'GreaterThan', 'LessEqual', 'GreaterEqual', 'Between', 'NotBetween',
+                          'TopN', 'BottomN', 'Top%', 'Bottom%', 'TopSUM', 'BottomSUM',
+                        ],
+                      },
+                      value: { type: ['number', 'string'], description: 'Value, count or percentage; the low bound with Between / NotBetween.' },
+                      to_value: { type: ['number', 'string'], description: 'High bound with Between / NotBetween.' },
+                      variable: { type: 'string', description: 'Formula variable instead of value (technical name).' },
+                      to_variable: { type: 'string', description: 'Formula variable instead of to_value.' },
+                    },
+                    required: ['members', 'operator'],
+                  },
+                },
+                assignment: {
+                  type: 'string',
+                  enum: ['allIndependently', 'mostDetailedAlongRows', 'mostDetailedAlongColumns', 'individual'],
+                  description:
+                    'Which characteristics the condition applies to: every characteristic of the drilldown ' +
+                    'independently (default), the most detailed one along the rows or the columns, or the ones ' +
+                    'listed in characteristics.',
+                },
+                characteristics: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description:
+                    'Characteristics of the rows or columns the condition applies to (e.g. ["IOBJ_NAME"]); ' +
+                    'sets the assignment to individual.',
+                },
+                active: { type: 'boolean', description: 'Condition active (default true).' },
+                ignore_nulls: {
+                  type: 'boolean',
+                  description: 'Leave rows without a value out of the evaluation (default true on add_condition).',
                 },
               },
               required: ['action'],
@@ -9078,6 +9173,9 @@ async function handleToolCall(
 
       case 'bw_update_query_exceptions':
         text = await bwUpdateQueryExceptions(client, args as unknown as UpdateQueryExceptionsArgs);
+        break;
+      case 'bw_update_query_conditions':
+        text = await bwUpdateQueryConditions(client, args as unknown as UpdateQueryConditionsArgs);
         break;
 
       case 'bw_update_query_characteristic':

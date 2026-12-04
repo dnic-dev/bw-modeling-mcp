@@ -50,6 +50,7 @@ export const CLASSIC_WRITE_STATUS: Record<string, ClassicWriteStatus> = {
   bw_update_query_settings: { verdict: 'verified' },
   bw_update_query_cells: { verdict: 'verified', note: 'reference, formula and help cells; decimals and scaling with their priorities' },
   bw_update_query_exceptions: { verdict: 'verified', note: 'add, change and remove; per-member scope and for_each_member' },
+  bw_update_query_conditions: { verdict: 'verified', note: 'add, change and remove; ranking and threshold operators, assignment to characteristics' },
   bw_create_variable: { verdict: 'verified' },
   bw_update_variable: { verdict: 'verified' },
   bw_create_rkf: { verdict: 'verified' },

@@ -276,7 +276,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
   {
     name: 'bw_write_query',
     discriminator: 'operation',
-    purpose: 'Create or change a query and its reusable components: layout, filter, key figures, characteristics, cells, exceptions, settings, restricted and calculated key figures, structures, variables, role assignments.',
+    purpose: 'Create or change a query and its reusable components: layout, filter, key figures, characteristics, cells, exceptions, conditions, settings, restricted and calculated key figures, structures, variables, role assignments.',
     members: [
       op('create', 'bw_create_query'),
       op('update_layout', 'bw_update_query_layout'),
@@ -285,6 +285,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
       op('update_characteristic', 'bw_update_query_characteristic'),
       op('update_cells', 'bw_update_query_cells'),
       op('update_exceptions', 'bw_update_query_exceptions'),
+      op('update_conditions', 'bw_update_query_conditions'),
       op('update_settings', 'bw_update_query_settings'),
       op('create_rkf', 'bw_create_rkf'),
       op('update_rkf', 'bw_update_rkf'),
