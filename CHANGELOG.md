@@ -20,6 +20,8 @@
 
 - **Characteristic value variables replaced from another variable** — `bw_create_variable` with `processing_type: "ReplacementPath"` and `replacement_variable` creates a variable that takes its value from another characteristic value variable, on the same characteristic or a different one. `replacement_type`, `replacement_interval`, `offset_start` and `offset_length` pick the key, external key or text, the bound of a range and the part of the value, as for text variables. `bw_get_variable` returns these details for such a variable. Verified on BW/4HANA and SAP BW 7.5.
 
+- **Formula variables by replacement path** — `bw_create_variable` with `variable_type: "Formula"` and `processing_type: "ReplacementPath"` creates a formula variable that takes its number from a characteristic (`iobj_name`): from its key, or from one of its attributes (`replacement_attribute`), optionally a bound of a range and a part of the value. A formula can then compute with the year of the calendar month in the drilldown, for instance. `bw_get_variable` returns the attribute and the cut, and query formulas accept such a variable as an operand. Verified on BW/4HANA and SAP BW 7.5.
+
 ### Fixed
 
 - **A deleted variable no longer blocks its name** — `bw_delete` removed a variable through the query resource, which left the variable's own record behind: a variable created later under the same name was saved as consistent but could not be read (`HTTP 500`, component could not be opened). Variables are now deleted through the variable resource, with `object_type: "variable"` or, recognised automatically, under `query` / `elem`. Records left behind by earlier deletions stay until they are repaired in the backend. Verified on BW/4HANA and SAP BW 7.5.

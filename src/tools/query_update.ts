@@ -3039,9 +3039,13 @@ export function collectFormulaVariables(node: FormulaNode | undefined, into: Set
   return into;
 }
 
-/** Only a formula variable stands for a number; a characteristic variable has no value to compute with. */
-export function assertFormulaVariable(nameUpper: string, infoObject: string | undefined): void {
-  if (infoObject !== '1FORMULA') {
+/**
+ * Only a formula variable stands for a number; a characteristic variable has no value to compute
+ * with. A formula variable by replacement path sits on its reference characteristic, so its
+ * definition decides where the InfoObject does not.
+ */
+export function assertFormulaVariable(nameUpper: string, infoObject: string | undefined, definition = ''): void {
+  if (infoObject !== '1FORMULA' && !definition.includes('<Qry:type>Formula</Qry:type>')) {
     throw new Error(
       `Variable '${nameUpper}' is a characteristic variable (on ${infoObject ?? 'an unknown InfoObject'}); ` +
         'only a formula variable can be a formula operand.'
@@ -3733,7 +3737,7 @@ export async function bwUpdateQueryKeyFigures(
   const formulaVariables: ResolvedVariable[] = [];
   for (const name of formulaVariableNames) {
     const resolved = await resolveVariable(client, name);
-    assertFormulaVariable(name, resolved.characteristic);
+    assertFormulaVariable(name, resolved.characteristic, resolved.subComponentXml);
     formulaVariables.push(resolved);
   }
 

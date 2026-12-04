@@ -302,7 +302,7 @@ async function resolveFormulaTree(
     if (!uid) {
       const { body } = await client.get(`/sap/bw/modeling/variable/${bwSeg(key.toLowerCase())}/a`, variableAccept());
       const openTag = body.match(/<Qry:mainComponent\b[^>]*>/)?.[0] ?? '';
-      assertFormulaVariable(key, openTag.match(/\binfoObject="([^"]+)"/)?.[1]);
+      assertFormulaVariable(key, openTag.match(/\binfoObject="([^"]+)"/)?.[1], body);
       uid = openTag.match(/\bid="([^"]+)"/)?.[1];
       if (!uid) throw new Error(`Variable '${key}' has no id.`);
       uidCache.set(cacheKey, uid);

@@ -560,7 +560,7 @@ export function applyCharacteristicSpecs(
  * cannot be read as an InfoObject (a provider field, a navigation attribute): the backend
  * then decides on the names.
  */
-async function readAttributes(client: BwClient, iobj: string): Promise<Map<string, string> | undefined> {
+export async function readAttributes(client: BwClient, iobj: string): Promise<Map<string, string> | undefined> {
   let body: string;
   try {
     body = (await client.get(`/sap/bw/modeling/iobj/${bwSeg(iobj.toLowerCase())}/a`, MEDIA_TYPES['iobj'])).body;

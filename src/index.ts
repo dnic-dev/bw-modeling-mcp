@@ -3128,7 +3128,7 @@ const TOOL_DEFINITIONS = [
           },
           iobj_name: {
             type: 'string',
-            description: 'Technical name of the InfoObject (characteristic) this variable is based on (e.g. "CHARACTERISTIC"). Must exist in the system. Required for a characteristic variable and for a text variable by replacement path (the characteristic whose value it shows); leave it out for a formula variable and for a text variable filled by CustomerExit or UserEntry.',
+            description: 'Technical name of the InfoObject (characteristic) this variable is based on (e.g. "CHARACTERISTIC"). Must exist in the system. Required for a characteristic variable and for a text or formula variable by replacement path (the characteristic whose value it shows or computes with); leave it out for a formula or text variable filled by CustomerExit or UserEntry.',
           },
           description: {
             type: 'string',
@@ -3154,7 +3154,7 @@ const TOOL_DEFINITIONS = [
           processing_type: {
             type: 'string',
             enum: ['UserEntry', 'CustomerExit', 'Authorization', 'ReplacementPath'],
-            description: 'How the variable is filled: UserEntry (manual entry by the user, the default), CustomerExit (filled by the exit), Authorization, or ReplacementPath. A characteristic value variable by replacement path either takes the value of another variable (replacement_variable) or, without one, is the current-member variant; replacement from a query result is not supported.',
+            description: 'How the variable is filled: UserEntry (manual entry by the user, the default), CustomerExit (filled by the exit), Authorization, or ReplacementPath. A characteristic value variable by replacement path either takes the value of another variable (replacement_variable) or, without one, is the current-member variant. A formula variable by replacement path reads its number from the characteristic in iobj_name: its key, or the attribute named in replacement_attribute. Replacement from a query result is not supported.',
           },
           variable_type: {
             type: 'string',
@@ -3169,19 +3169,23 @@ const TOOL_DEFINITIONS = [
           replacement_interval: {
             type: 'string',
             enum: ['FromValue', 'ToValue', 'Difference'],
-            description: 'With replacement_type: for a range, the lower bound (default), the upper bound, or the difference.',
+            description: 'Variables by replacement path: for a range, the lower bound (default), the upper bound, or the difference.',
           },
           offset_start: {
             type: 'number',
-            description: 'With replacement_type: first character of the value taken, counted from 0 (default 0).',
+            description: 'Variables by replacement path: first character of the value taken, counted from 0 (default 0).',
           },
           offset_length: {
             type: 'number',
-            description: 'With replacement_type: number of characters taken; 0 (default) takes the rest.',
+            description: 'Variables by replacement path: number of characters taken; 0 (default) takes the rest.',
           },
           replacement_variable: {
             type: 'string',
             description: 'The characteristic value variable to read the value from (e.g. "VAR_NAME"). On a text variable by replacement path it must sit on the same characteristic (iobj_name) and replaces the characteristic as the source. On a characteristic value variable with processing_type ReplacementPath it can sit on any characteristic; the new variable then represents a single value and is not ready for input.',
+          },
+          replacement_attribute: {
+            type: 'string',
+            description: 'Formula variables by replacement path only: the attribute of the characteristic in iobj_name the number is read from (e.g. "ATTRIBUTE_NAME"). Left out, the key of the characteristic is read.',
           },
           dimension: {
             type: 'string',
@@ -9215,6 +9219,7 @@ async function handleToolCall(
           offset_start: args?.offset_start as number | undefined,
           offset_length: args?.offset_length as number | undefined,
           replacement_variable: args?.replacement_variable as string | undefined,
+          replacement_attribute: args?.replacement_attribute as string | undefined,
           dimension: args?.dimension as FormulaDimension | undefined,
           default_value: args?.default_value as number | undefined,
           default_values: args?.default_values as VariableDefaultValue[] | undefined,

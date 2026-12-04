@@ -121,12 +121,16 @@ async function isVariable(client: BwClient, objectName: string): Promise<boolean
 async function bwDeleteVariable(client: BwClient, objectName: string): Promise<string> {
   const nameUpper = objectName.toUpperCase();
   const lowerPath = `/sap/bw/modeling/variable/${bwSeg(objectName.toLowerCase())}/a`;
-  const lock = await client.rawPost(`${lowerPath}?action=lock`, '', {
-    activity_context: 'DELE',
-    Accept: variableAccept(),
-    'x-csrf-token': await client.getCsrfToken(),
-    ...lockSessionHeader(),
-  });
+  const lock = await client
+    .rawPost(`${lowerPath}?action=lock`, '', {
+      activity_context: 'DELE',
+      Accept: variableAccept(),
+      'x-csrf-token': await client.getCsrfToken(),
+      ...lockSessionHeader(),
+    })
+    .catch((err: unknown) => {
+      throw new Error(`Variable '${nameUpper}' could not be locked for deletion; the backend answers this way when no such variable exists. ${err instanceof Error ? err.message : String(err)}`);
+    });
   const handle = lock.body.match(/<LOCK_HANDLE>([^<]+)<\/LOCK_HANDLE>/)?.[1];
   if (!handle) throw new Error(`No <LOCK_HANDLE> in variable delete lock response:\n${lock.body}`);
   let body: string;

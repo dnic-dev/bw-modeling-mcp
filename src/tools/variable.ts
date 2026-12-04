@@ -1,5 +1,6 @@
 import { BwClient, createClientFromEnv, bwSeg, lockSessionHeader, resolveMasterSystem } from '../bw-client.js';
 import { resolveLogonUser } from './logon_user.js';
+import { readAttributes } from './query_characteristic.js';
 import { queryTable } from './metadata_sql.js';
 import {
   QUERY_ACCEPT_LIST,
@@ -51,6 +52,8 @@ export interface CreateVariableArgs {
   offset_length?: number;
   /** Text variables by replacement path: a characteristic variable on the same characteristic to read the value from. */
   replacement_variable?: string;
+  /** Formula variables by replacement path: the attribute of the characteristic the number is read from; the key when left out. */
+  replacement_attribute?: string;
   master_language?: string;
   package?: string;
   transport?: string;
@@ -308,6 +311,8 @@ export function checkUnitCurrency(dimension: string, currency?: string, unit?: s
   }
 }
 
+/** The key of the characteristic, its reference value and its sign reversal: selectable like attributes. */
+const SPECIAL_REPLACEMENT_ATTRIBUTES = ['1ATTRKEY', '1ATTRREF', '0SIGNCH'];
 const FORMULA_FIELDS = ['dimension', 'default_value', 'currency', 'unit'] as const;
 const CHARACTERISTIC_FIELDS = ['default_values'] as const;
 const TEXT_FIELDS = ['replacement_type', 'replacement_interval', 'offset_start', 'offset_length', 'replacement_variable'] as const;
@@ -437,12 +442,23 @@ async function resolveSourceVariable(client: BwClient, name: string, iobjName?: 
 }
 
 function validateFormulaArgs(args: CreateVariableArgs): void {
-  if (args.iobj_name && args.iobj_name.toUpperCase() !== FORMULA_IOBJ) {
-    throw new Error(`A formula variable is not defined on a characteristic: leave iobj_name out (it is always ${FORMULA_IOBJ}).`);
-  }
   const procType = args.processing_type ?? 'UserEntry';
-  if (procType !== 'UserEntry' && procType !== 'CustomerExit') {
-    throw new Error(`A formula variable is filled by "UserEntry" or "CustomerExit", not "${procType}".`);
+  if (procType === 'ReplacementPath') {
+    if (!args.iobj_name || args.iobj_name.toUpperCase() === FORMULA_IOBJ) {
+      throw new Error('A formula variable by replacement path reads its number from a characteristic: pass it as iobj_name.');
+    }
+    if (args.ready_for_input) throw new Error('A formula variable by replacement path cannot be ready for input.');
+    if (args.default_value !== undefined) throw new Error('A formula variable by replacement path takes no default_value.');
+    refuseFields(args, ['replacement_type', 'replacement_variable'], 'text and characteristic value variables; a formula variable names the source with replacement_attribute');
+    checkReplacementFields(args);
+  } else {
+    if (args.iobj_name && args.iobj_name.toUpperCase() !== FORMULA_IOBJ) {
+      throw new Error(`A formula variable is defined on a characteristic only by replacement path: leave iobj_name out (it is then ${FORMULA_IOBJ}).`);
+    }
+    if (procType !== 'UserEntry' && procType !== 'CustomerExit') {
+      throw new Error(`A formula variable is filled by "UserEntry", "CustomerExit" or "ReplacementPath", not "${procType}".`);
+    }
+    refuseFields(args, [...TEXT_FIELDS, 'replacement_attribute'], 'variables by replacement path');
   }
   if (args.represents && args.represents !== 'SingleValue') {
     throw new Error('A formula variable always represents a single value.');
@@ -523,7 +539,8 @@ export async function bwCreateVariable(
   else if (isText) validateTextArgs(args);
   else validateCharacteristicArgs(args);
   const procType = isText ? textProcType(args) : args.processing_type ?? 'UserEntry';
-  const iobjName = isFormula
+  const formulaPath = isFormula && procType === 'ReplacementPath';
+  const iobjName = isFormula && !formulaPath
     ? FORMULA_IOBJ
     : isText && procType !== 'ReplacementPath'
       ? TEXT_IOBJ
@@ -531,7 +548,7 @@ export async function bwCreateVariable(
   const pkg = args.package ?? args.development_class ?? '$TMP';
   const transport = args.transport?.toUpperCase();
   const fromVariable = !isFormula && !isText && replacesFromVariable(args);
-  const readyForInput = args.ready_for_input ?? (isText ? procType === 'UserEntry' : !fromVariable);
+  const readyForInput = args.ready_for_input ?? (isText ? procType === 'UserEntry' : !fromVariable && !formulaPath);
   const reusable = args.reusable ?? true;
   const represents = isFormula || isText || fromVariable ? 'SingleValue' : args.represents ?? 'Interval';
   const inputType = args.input_type ?? 'Optional';
@@ -539,10 +556,22 @@ export async function bwCreateVariable(
   // Formula variables carry the hint Eclipse writes (Constant / 5) and attribute 1ATTRKEY; with
   // the characteristic-style hint value 1FORMULA the variable saves as consistent, but every
   // query computing with it fails with "DEFAULTHINT: value 1FORMULA not supported".
-  const constantHint = isFormula || (isText && procType !== 'ReplacementPath');
+  const constantHint = (isFormula && !formulaPath) || (isText && procType !== 'ReplacementPath');
   const hintType = constantHint ? 'Constant' : 'InfoObject';
   const hintValue = constantHint ? '5' : iobjName;
-  const attributeAttr = isFormula ? ' attribute="1ATTRKEY"' : '';
+  if (formulaPath && args.replacement_attribute) {
+    const attribute = args.replacement_attribute.toUpperCase();
+    const known = SPECIAL_REPLACEMENT_ATTRIBUTES.includes(attribute) ? undefined : await readAttributes(client, iobjName);
+    if (known && !known.has(attribute)) {
+      throw new Error(
+        `'${attribute}' is not an attribute of ${iobjName}. Attributes: ${[...known.keys()].join(', ') || '(none)'}. ` +
+          'Leave replacement_attribute out to read the key of the characteristic.'
+      );
+    }
+  }
+  const attributeAttr = isFormula
+    ? ` attribute="${escapeXml(formulaPath && args.replacement_attribute ? args.replacement_attribute.toUpperCase() : '1ATTRKEY')}"`
+    : '';
   const defaultLiteral =
     isFormula && args.default_value !== undefined
       ? await formulaDefaultLiteral(client, args.default_value)
@@ -557,6 +586,8 @@ export async function bwCreateVariable(
   const replacementPathXml =
     (isText && procType === 'ReplacementPath') || fromVariable
       ? textReplacementPathXml(args, sourceVariable)
+      : formulaPath
+      ? textReplacementPathXml({ ...args, replacement_type: 'Attribute' as never })
       : procType === 'ReplacementPath'
       ? '<Qry:replacementPath type="CurrentMember" asBoolean="false" offsetStart="0000"' +
         ' offsetLength="0000" calculateBeforeNonCum="false"/>'
@@ -702,6 +733,14 @@ export async function bwCreateVariable(
       ...storedDefaults,
       ...(isFormula && args.currency ? { currency: args.currency.toUpperCase() } : {}),
       ...(isFormula && args.unit ? { unit: args.unit.toUpperCase() } : {}),
+      ...(formulaPath
+        ? {
+            replacement_attribute: args.replacement_attribute?.toUpperCase() ?? '1ATTRKEY',
+            replacement_interval: args.replacement_interval ?? 'FromValue',
+            offset_start: args.offset_start ?? 0,
+            offset_length: args.offset_length ?? 0,
+          }
+        : {}),
       ...((isText && procType === 'ReplacementPath') || fromVariable
         ? {
             replacement_type: args.replacement_type ?? 'Key',
