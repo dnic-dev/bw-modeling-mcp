@@ -1,5 +1,5 @@
-import { BwClient } from '../bw-client.js';
-import { withQueryDocument, escapeXml, escapeRegex, locateMainComponentRegion, type SaveContext } from './query_update.js';
+import { BwClient, MEDIA_TYPES, bwSeg } from '../bw-client.js';
+import { withQueryDocument, escapeXml, escapeRegex, unescapeXml, allocateVirtualId, locateMainComponentRegion, type SaveContext } from './query_update.js';
 
 /**
  * bw_update_query_characteristic — the display and access properties a BW Query
@@ -58,6 +58,19 @@ export interface HierarchySpec {
   sorting?: SortingSpec;
 }
 
+/** A display attribute shown next to the characteristic. */
+export interface DisplayAttributeSpec {
+  /** Technical name of the attribute. */
+  attribute: string;
+  display_as?: DisplayAs;
+  text_type?: TextType;
+  /** Keep the attribute in the query but do not show it. */
+  hidden?: boolean;
+}
+
+/** Per characteristic, the texts of its attributes by name; a characteristic missing here is not checked. */
+export type AttributeCatalog = Map<string, Map<string, string>>;
+
 export interface CharacteristicSpec {
   /** Technical name of the characteristic, or "*" for every characteristic in the layout. */
   infoobject: string;
@@ -73,6 +86,8 @@ export interface CharacteristicSpec {
   display_level?: DisplayLevel;
   sorting?: SortingSpec;
   hierarchy?: HierarchySpec;
+  /** The display attributes of the characteristic, in their order; replaces the list, [] clears it. */
+  attributes?: DisplayAttributeSpec[];
 }
 
 export interface UpdateQueryCharacteristicArgs {
@@ -214,17 +229,101 @@ function hierarchyRange(element: string): { start: number; end: number } | null 
   return m ? { start: m.index, end: m.index + m[0].length } : null;
 }
 
+/** The attribute selection block, whose tokens carry a description and a value presentation of their own. */
+function attributeSelectionRange(element: string): { start: number; end: number } | null {
+  const m = /<Qry:attributeSelection\b[^>]*?(\/>|>[\s\S]*?<\/Qry:attributeSelection>)/.exec(element);
+  return m ? { start: m.index, end: m.index + m[0].length } : null;
+}
+
+/** The blocks whose children shadow same-named direct children of the Dimension block. */
+function nestedRanges(element: string, tag: string): { start: number; end: number }[] {
+  const ranges = [hierarchyRange(element), tag === 'attributeSelection' ? null : attributeSelectionRange(element)];
+  return ranges.filter((r): r is { start: number; end: number } => r !== null);
+}
+
+const DISPLAY_AS: readonly string[] = ['Key', 'Text', 'KeyAndText', 'TextAndKey', 'noDisplay', 'default'];
+const TEXT_TYPES: readonly string[] = ['standard', 'short', 'medium', 'long'];
+
+/**
+ * The display attributes of a characteristic are the tokens of its attributeSelection, in
+ * their order. A token that stays keeps its id and description; one that is new is written
+ * as the modeling tools write it, with the attribute text as the default description.
+ */
+function applyAttributes(
+  element: string,
+  specs: DisplayAttributeSpec[],
+  what: string,
+  texts: Map<string, string> | undefined,
+  nextId: () => string,
+): string {
+  const range = attributeSelectionRange(element);
+  if (!range) throw new Error(`${what}: no <Qry:attributeSelection> element in the characteristic block.`);
+  const current = element.slice(range.start, range.end);
+  const existing = new Map<string, string>();
+  for (const m of current.matchAll(/<Qry:tokens\b[^>]*?(\/>|>[\s\S]*?<\/Qry:tokens>)/g)) {
+    const name = m[0].match(/\battribute="([^"]*)"/)?.[1];
+    if (name) existing.set(unescapeXml(name).toUpperCase(), m[0]);
+  }
+  const seen = new Set<string>();
+  const tokens = specs.map((spec) => {
+    const name = String(spec.attribute ?? '').toUpperCase();
+    if (!name) throw new Error(`${what}: each entry of attributes requires an attribute.`);
+    if (seen.has(name)) throw new Error(`${what}: attribute ${name} is listed twice.`);
+    seen.add(name);
+    if (spec.display_as !== undefined && !DISPLAY_AS.includes(spec.display_as)) {
+      throw new Error(`${what}, attribute ${name}: display_as '${spec.display_as}' is not valid; use one of ${DISPLAY_AS.join(', ')}.`);
+    }
+    if (spec.text_type !== undefined) {
+      if (spec.display_as === undefined || spec.display_as === 'default') {
+        throw new Error(`${what}, attribute ${name}: text_type only applies together with display_as.`);
+      }
+      if (!TEXT_TYPES.includes(spec.text_type)) {
+        throw new Error(`${what}, attribute ${name}: text_type '${spec.text_type}' is not valid; use one of ${TEXT_TYPES.join(', ')}.`);
+      }
+    }
+    if (texts && !texts.has(name)) {
+      const known = [...texts.keys()].join(', ') || 'none';
+      throw new Error(`${what}: ${name} is not an attribute of the characteristic (attributes: ${known}).`);
+    }
+    const kept = existing.get(name);
+    if (kept) {
+      let token = kept;
+      if (spec.hidden !== undefined) {
+        const openEnd = token.indexOf('>');
+        const openTag = token.slice(0, openEnd).replace(/\s+hidden="[^"]*"/, '');
+        const selfClosing = openTag.endsWith('/');
+        token = `${selfClosing ? openTag.slice(0, -1) : openTag} hidden="${bool(spec.hidden)}"${selfClosing ? '/' : ''}` + token.slice(openEnd);
+      }
+      if (spec.display_as !== undefined) {
+        const presentation = valuePresentationEl(spec.display_as, spec.text_type);
+        token = /<Qry:valuePresentation\b[^>]*?(\/>|>[\s\S]*?<\/Qry:valuePresentation>)/.test(token)
+          ? token.replace(/<Qry:valuePresentation\b[^>]*?(\/>|>[\s\S]*?<\/Qry:valuePresentation>)/, presentation)
+          : token.replace(/<\/Qry:tokens>$/, `${presentation}</Qry:tokens>`);
+      }
+      return token;
+    }
+    return `<Qry:tokens xsi:type="Qry:AttributeSelectionToken" id="${nextId()}" attribute="${escapeXml(name)}" hidden="${bool(spec.hidden ?? false)}">` +
+      `<Qry:defaultHint><Qry:type>InfoObject</Qry:type><Qry:value>${escapeXml(name)}</Qry:value></Qry:defaultHint>` +
+      valuePresentationEl(spec.display_as ?? 'default', spec.text_type) +
+      `<Qry:description default="true" value="${escapeXml(texts?.get(name) ?? '')}"/></Qry:tokens>`;
+  });
+  const openTag = (current.match(/^<Qry:attributeSelection\b[^>]*?\/?>/)?.[0] ?? '<Qry:attributeSelection>').replace(/\/?>$/, '');
+  const rebuilt = tokens.length > 0 ? `${openTag}>${tokens.join('')}</Qry:attributeSelection>` : `${openTag}/>`;
+  return element.slice(0, range.start) + rebuilt + element.slice(range.end);
+}
+
 /**
  * Replace a direct child of the Dimension block. Matches inside the hierarchy block
  * are skipped: Qry:sorting exists both as the characteristic's own sorting and as
  * the hierarchy's, and only the outer one belongs to this replacement.
  */
 function replaceDirectChild(element: string, tag: string, replacement: string, what: string): string {
-  const hier = hierarchyRange(element);
+  const nested = nestedRanges(element, tag);
   const re = new RegExp(`<Qry:${escapeRegex(tag)}\\b[^>]*?(\\/>|>[\\s\\S]*?<\\/Qry:${escapeRegex(tag)}>)`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(element)) !== null) {
-    if (hier && m.index >= hier.start && m.index < hier.end) continue;
+    const at = m.index;
+    if (nested.some((r) => at >= r.start && at < r.end)) continue;
     return element.slice(0, m.index) + replacement + element.slice(m.index + m[0].length);
   }
   throw new Error(`${what}: no <Qry:${tag}> element in the characteristic block.`);
@@ -232,11 +331,12 @@ function replaceDirectChild(element: string, tag: string, replacement: string, w
 
 /** The first direct child with this tag outside the hierarchy block, or undefined. */
 function findDirectChild(element: string, tag: string): string | undefined {
-  const hier = hierarchyRange(element);
+  const nested = nestedRanges(element, tag);
   const re = new RegExp(`<Qry:${escapeRegex(tag)}\\b[^>]*?(\\/>|>[\\s\\S]*?<\\/Qry:${escapeRegex(tag)}>)`, 'g');
   let m: RegExpExecArray | null;
   while ((m = re.exec(element)) !== null) {
-    if (hier && m.index >= hier.start && m.index < hier.end) continue;
+    const at = m.index;
+    if (nested.some((r) => at >= r.start && at < r.end)) continue;
     return m[0];
   }
   return undefined;
@@ -340,7 +440,14 @@ function applyHierarchy(element: string, spec: HierarchySpec, applied: string[])
   return element.slice(0, range.start) + hier + element.slice(range.end);
 }
 
-function applyToDimension(block: DimensionBlock, spec: CharacteristicSpec, applied: string[], language?: string): string {
+function applyToDimension(
+  block: DimensionBlock,
+  spec: CharacteristicSpec,
+  applied: string[],
+  language: string | undefined,
+  catalog: AttributeCatalog | undefined,
+  nextId: () => string,
+): string {
   let element = block.element;
   const what = `characteristic ${block.infoobject}`;
 
@@ -387,6 +494,11 @@ function applyToDimension(block: DimensionBlock, spec: CharacteristicSpec, appli
   if (spec.hierarchy !== undefined) {
     element = applyHierarchy(element, spec.hierarchy, applied);
   }
+  if (spec.attributes !== undefined) {
+    if (!Array.isArray(spec.attributes)) throw new Error(`${what}: attributes must be a list.`);
+    element = applyAttributes(element, spec.attributes, what, catalog?.get(block.infoobject.toUpperCase()), nextId);
+    applied.push(spec.attributes.length > 0 ? `attributes ${spec.attributes.map((a) => String(a.attribute).toUpperCase()).join(', ')}` : 'attributes cleared');
+  }
 
   return element;
 }
@@ -405,10 +517,16 @@ export function applyCharacteristicSpecs(
   xml: string,
   specs: CharacteristicSpec[],
   report: AppliedReport[] = [],
-  language?: string
+  language?: string,
+  catalog?: AttributeCatalog,
 ): string {
   let doc = xml;
+  let virtual = Number(allocateVirtualId(doc).slice('!VIRTUAL-'.length));
+  const nextId = () => `!VIRTUAL-${virtual++}`;
   for (const spec of specs) {
+    if (spec.attributes !== undefined && spec.infoobject === '*') {
+      throw new Error('attributes belong to one characteristic: name it instead of "*".');
+    }
     const settingKeys = Object.keys(spec).filter(
       (k) => k !== 'infoobject' && k !== 'axis' && (spec as unknown as Record<string, unknown>)[k] !== undefined
     );
@@ -429,12 +547,32 @@ export function applyCharacteristicSpecs(
     // Apply back to front so earlier offsets stay valid while the document grows.
     for (const block of [...blocks].reverse()) {
       const applied: string[] = [];
-      const mutated = applyToDimension(block, spec, applied, language);
+      const mutated = applyToDimension(block, spec, applied, language, catalog, nextId);
       doc = doc.slice(0, block.start) + mutated + doc.slice(block.end);
       report.push({ characteristic: block.infoobject, axis: block.container, applied });
     }
   }
   return doc;
+}
+
+/**
+ * The attributes of a characteristic with their texts, or undefined when the characteristic
+ * cannot be read as an InfoObject (a provider field, a navigation attribute): the backend
+ * then decides on the names.
+ */
+async function readAttributes(client: BwClient, iobj: string): Promise<Map<string, string> | undefined> {
+  let body: string;
+  try {
+    body = (await client.get(`/sap/bw/modeling/iobj/${bwSeg(iobj.toLowerCase())}/a`, MEDIA_TYPES['iobj'])).body;
+  } catch {
+    return undefined;
+  }
+  const out = new Map<string, string>();
+  for (const m of body.matchAll(/<attributeN\b[^>]*>/g)) {
+    const name = m[0].match(/\bname="([^"]*)"/)?.[1];
+    if (name) out.set(unescapeXml(name).toUpperCase(), unescapeXml(m[0].match(/\bdescription="([^"]*)"/)?.[1] ?? ''));
+  }
+  return out;
 }
 
 // ── Tool ───────────────────────────────────────────────────────────────────
@@ -452,11 +590,21 @@ export async function bwUpdateQueryCharacteristic(
     throw new Error('bw_update_query_characteristic requires at least one entry in characteristics.');
   }
 
+  const catalog: AttributeCatalog = new Map();
+  for (const spec of args.characteristics) {
+    if (!spec.attributes || spec.attributes.length === 0 || spec.infoobject === '*') continue;
+    const iobj = spec.infoobject.toUpperCase();
+    if (!catalog.has(iobj)) {
+      const attributes = await readAttributes(client, iobj);
+      if (attributes) catalog.set(iobj, attributes);
+    }
+  }
+
   const report: AppliedReport[] = [];
   let textLanguage: string | undefined;
   const mutate = (xml: string, ctx: SaveContext): string => {
     textLanguage = ctx.language;
-    return applyCharacteristicSpecs(xml, args.characteristics, report, ctx.language);
+    return applyCharacteristicSpecs(xml, args.characteristics, report, ctx.language, catalog);
   };
 
   const { messages } = await withQueryDocument(client, args.query_name, mutate, args.transport);

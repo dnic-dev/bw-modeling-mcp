@@ -3303,8 +3303,9 @@ const TOOL_DEFINITIONS = [
       name: 'bw_update_query_layout',
       description:
         'Modify an existing BW Query layout: add or remove characteristics in the rows, columns, or ' +
-        'free-characteristics area, and add or remove references to reusable structures (a structure is a ' +
-        'layout container). All operations are applied in a single save. ' +
+        'free-characteristics area, place them at a position, move a characteristic or a structure within ' +
+        'an area or to another one without losing its properties, and add or remove references to reusable ' +
+        'structures (a structure is a layout container). All operations are applied in a single save. ' +
         'All names must be technical names (e.g. "IOBJ_NAME", "STRUCTURE_NAME", "QUERY_NAME").',
       inputSchema: {
         type: 'object',
@@ -3325,9 +3326,12 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['add', 'remove', 'add_structure', 'remove_structure'],
+                  enum: ['add', 'remove', 'move', 'add_structure', 'remove_structure'],
                   description:
                     'add / remove: add a characteristic to a container or remove it from the layout. ' +
+                    'move: move a characteristic (infoobject) or a structure of the query (structure) to ' +
+                    'another place — within its area with position / before / after, or to another area ' +
+                    'with target; its properties, filter and display attributes stay. ' +
                     'add_structure: add a reference to a reusable structure into rows or columns. ' +
                     'remove_structure: remove a referenced reusable structure.',
                 },
@@ -3336,11 +3340,28 @@ const TOOL_DEFINITIONS = [
                   enum: ['rows', 'columns', 'free'],
                   description:
                     'Target container. Required for "add" (rows, columns, or free) and "add_structure" ' +
-                    '(rows or columns).',
+                    '(rows or columns); for "move" the area to move to (default: the area the element is in).',
+                },
+                structure: {
+                  type: 'string',
+                  enum: ['key_figures', 'characteristics'],
+                  description: '"move" only: move the key figure structure or the characteristic structure instead of a characteristic.',
+                },
+                position: {
+                  type: 'number',
+                  description: '"add" / "move": 1-based place in the target area, counting characteristics and structures; past the end appends. Default: at the end.',
+                },
+                before: {
+                  type: 'string',
+                  description: '"add" / "move": place the element before this characteristic of the target area (e.g. "IOBJ_NAME"), or before "key_figures" / "characteristics" for a structure.',
+                },
+                after: {
+                  type: 'string',
+                  description: '"add" / "move": as before, but after that element.',
                 },
                 infoobject: {
                   type: 'string',
-                  description: 'Technical name of the characteristic (required for "add" / "remove", e.g. "IOBJ_NAME").',
+                  description: 'Technical name of the characteristic (required for "add" / "remove", for "move" unless structure is given; e.g. "IOBJ_NAME").',
                 },
                 structure_name: {
                   type: 'string',
@@ -4448,6 +4469,30 @@ const TOOL_DEFINITIONS = [
                   type: 'string',
                   enum: ['on', 'off', 'default'],
                   description: 'Show the characteristic cumulated.',
+                },
+                attributes: {
+                  type: 'array',
+                  description:
+                    'The display attributes shown next to the characteristic, in their order. Replaces the list: ' +
+                    'an attribute not named is taken out, [] clears it. Not with infoobject "*".',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      attribute: { type: 'string', description: 'Technical name of the attribute (e.g. "IOBJ_NAME").' },
+                      display_as: {
+                        type: 'string',
+                        enum: ['Key', 'Text', 'KeyAndText', 'TextAndKey', 'noDisplay', 'default'],
+                        description: 'How the attribute values are shown; "default" follows the InfoObject.',
+                      },
+                      text_type: {
+                        type: 'string',
+                        enum: ['standard', 'short', 'medium', 'long'],
+                        description: 'Which text is shown; only together with display_as.',
+                      },
+                      hidden: { type: 'boolean', description: 'Keep the attribute in the query without showing it (default false).' },
+                    },
+                    required: ['attribute'],
+                  },
                 },
                 display_level: {
                   type: 'string',

@@ -535,7 +535,34 @@ function parseDimElement(
     description: ((elem['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
   };
   if (infoObjectTypeKv) result.infoObjectType = infoObjectTypeKv['@_value'];
+  const attributes = parseDisplayAttributes(elem);
+  if (attributes.length > 0) result.displayAttributes = attributes;
   return result;
+}
+
+/** The display attributes of a layout characteristic, in their order. */
+export function parseDisplayAttributes(elem: Record<string, unknown>): Record<string, unknown>[] {
+  const selection = elem['Qry:attributeSelection'] as Record<string, unknown> | undefined;
+  if (!selection || typeof selection !== 'object') return [];
+  return (ensureArray(selection['Qry:tokens']) as Record<string, unknown>[]).map((t) => {
+    const presentation = t['Qry:valuePresentation'] as Record<string, unknown> | undefined;
+    const explicit = presentation && typeof presentation === 'object' && String(presentation['@_default']) === 'false';
+    return {
+      attribute: String(t['@_attribute'] ?? ''),
+      ...(String(t['@_hidden']) === 'true' ? { hidden: true } : {}),
+      ...(explicit && presentation['@_presentAs'] ? { displayAs: String(presentation['@_presentAs']) } : {}),
+      ...(explicit && presentation['@_textPresentation'] && presentation['@_textPresentation'] !== 'standard'
+        ? { textType: String(presentation['@_textPresentation']) }
+        : {}),
+    };
+  });
+}
+
+export function formatDisplayAttributes(attributes: Record<string, unknown>[]): string {
+  return attributes.map((a) => {
+    const notes = [a['displayAs'], a['textType'] ? `${a['textType']} text` : undefined, a['hidden'] ? 'hidden' : undefined].filter(Boolean);
+    return notes.length > 0 ? `${a['attribute']} (${notes.join(', ')})` : String(a['attribute']);
+  }).join(', ');
 }
 
 export interface DimHierarchy {
@@ -817,6 +844,8 @@ function renderQueryText(q: Record<string, unknown>): string {
   const dimLine = (d: Record<string, unknown>) => {
     lines.push(`    ${dimLabel(d)}  ${s(d['description'])}  [${s(d['type'])}]`);
     if (d['hierarchy']) lines.push(`      ${formatDimHierarchy(d['hierarchy'] as DimHierarchy)}`);
+    const attributes = (d['displayAttributes'] as Record<string, unknown>[]) ?? [];
+    if (attributes.length > 0) lines.push(`      Display attributes: ${formatDisplayAttributes(attributes)}`);
     const members = (d['members'] as unknown[]) ?? [];
     if (members.length > 0) renderMemberLines(members, '      ', lines);
   };
@@ -1166,6 +1195,8 @@ export function parseQueryDocument(
       description: ((elem['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
     };
     if (infoObjectTypeKv) result['infoObjectType'] = infoObjectTypeKv['@_value'];
+    const attributes = parseDisplayAttributes(elem);
+    if (attributes.length > 0) result['displayAttributes'] = attributes;
     return result;
   }).map(withHierarchy('Qry:free'));
 

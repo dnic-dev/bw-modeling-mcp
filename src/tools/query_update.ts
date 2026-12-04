@@ -818,14 +818,119 @@ function buildLayoutDimension(container: string, vid: string, iobj: string, desc
 }
 
 export interface LayoutOperation {
-  action: 'add' | 'remove' | 'add_structure' | 'remove_structure';
-  /** Container for add / add_structure (free only for characteristics). */
+  action: 'add' | 'remove' | 'move' | 'add_structure' | 'remove_structure';
+  /** Container for add / add_structure (free only for characteristics); for move the area to move to. */
   target?: 'rows' | 'columns' | 'free';
-  /** Characteristic technical name (add / remove). */
+  /** Characteristic technical name (add / remove / move). */
   infoobject?: string;
   description?: string;
   /** Reusable structure technical name (add_structure / remove_structure). */
   structure_name?: string;
+  /** move: a structure of the query instead of a characteristic. */
+  structure?: 'key_figures' | 'characteristics';
+  /** add / move: 1-based place in the target area; past the end appends. */
+  position?: number;
+  /** add / move: characteristic of the target area (or "key_figures" / "characteristics") to place the element before. */
+  before?: string;
+  /** add / move: as before, but after that element. */
+  after?: string;
+}
+
+interface AxisElement {
+  axis: 'rows' | 'columns' | 'free';
+  start: number;
+  end: number;
+  xml: string;
+  /** InfoObject of a characteristic, uppercased; empty for a structure without one. */
+  name: string;
+  id: string | undefined;
+  structure: boolean;
+}
+
+/** The elements of the three layout areas in document order, which is their order within an area. */
+export function listAxisElements(doc: string): AxisElement[] {
+  const region = locateMainComponentRegion(doc, 'layout lookup');
+  const sub = doc.slice(region.start, region.end);
+  const re = /<Qry:(rows|columns|free)\b[^>]*?(\/>|>[\s\S]*?<\/Qry:\1>)/g;
+  const out: AxisElement[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(sub)) !== null) {
+    const openTag = m[0].match(/^<Qry:(?:rows|columns|free)\b[^>]*?\/?>/)?.[0] ?? m[0];
+    out.push({
+      axis: m[1] as AxisElement['axis'],
+      start: region.start + m.index,
+      end: region.start + m.index + m[0].length,
+      xml: m[0],
+      name: (openTag.match(/\binfoObjectName="([^"]*)"/)?.[1] ?? '').toUpperCase(),
+      id: openTag.match(/\bid="([^"]+)"/)?.[1],
+      structure: openTag.includes('xsi:type="Qry:CustomDimension"'),
+    });
+  }
+  return out;
+}
+
+type LayoutPlace = Pick<LayoutOperation, 'position' | 'before' | 'after'>;
+
+function checkLayoutPlace(op: LayoutOperation): void {
+  const given = [op.position, op.before, op.after].filter((v) => v !== undefined);
+  if (given.length > 1) throw new Error(`${op.action}: give only one of position, before and after.`);
+  if (op.position !== undefined && (!Number.isInteger(op.position) || op.position < 1)) {
+    throw new Error(`${op.action}: position must be a whole number from 1.`);
+  }
+}
+
+function findLayoutStructure(doc: string, which: 'key_figures' | 'characteristics'): AxisElement | undefined {
+  const structures = listAxisElements(doc).filter((e) => e.structure);
+  const keyFigures = findKeyFigureStructure(doc);
+  return which === 'key_figures'
+    ? structures.find((e) => keyFigures && e.start === keyFigures.start)
+    : structures.find((e) => !keyFigures || e.start !== keyFigures.start);
+}
+
+/** Move a characteristic or a structure to another place; the element itself is carried over unchanged. */
+export function moveAxisElement(doc: string, op: LayoutOperation): { doc: string; summary: string } {
+  const label = op.structure ? `the ${op.structure === 'key_figures' ? 'key figure' : 'characteristic'} structure` : op.infoobject!.toUpperCase();
+  const element = op.structure
+    ? findLayoutStructure(doc, op.structure)
+    : listAxisElements(doc).find((e) => !e.structure && e.name === op.infoobject!.toUpperCase());
+  if (!element) throw new Error(`move: ${label} is not present in the query layout (rows/columns/free).`);
+  const target = op.target ?? element.axis;
+  if (element.structure && target === 'free') throw new Error('move: a structure belongs in the rows or the columns.');
+  const self = op.before ?? op.after;
+  if (self !== undefined && (self === op.structure || (!op.structure && self.toUpperCase() === element.name))) {
+    throw new Error(`move: ${label} cannot be placed next to itself.`);
+  }
+  const retagged = element.xml
+    .replace(new RegExp(`^<Qry:${element.axis}\\b`), `<Qry:${target}`)
+    .replace(new RegExp(`</Qry:${element.axis}>$`), `</Qry:${target}>`);
+  const before = doc.slice(0, element.start).replace(/\n[ \t]*$/, '');
+  const out = insertAxisElement(before + doc.slice(element.end), target, retagged, op, `move ${label}`);
+  const place = listAxisElements(out).filter((e) => e.axis === target).findIndex((e) => e.id === element.id && e.name === element.name) + 1;
+  return { doc: out, summary: `move ${label} to ${target}, position ${place}` };
+}
+
+/** Insert a layout element into an area, at the place given or at its end. */
+export function insertAxisElement(doc: string, axis: string, fragment: string, place: LayoutPlace, context: string): string {
+  const elements = listAxisElements(doc).filter((e) => e.axis === axis);
+  const reference = place.before ?? place.after;
+  let at: number | undefined;
+  if (reference !== undefined) {
+    const hit = reference === 'key_figures' || reference === 'characteristics'
+      ? elements.find((e) => e.start === findLayoutStructure(doc, reference)?.start)
+      : elements.find((e) => !e.structure && e.name === reference.toUpperCase());
+    if (!hit) {
+      const known = elements.map((e) => (e.structure ? 'a structure' : e.name)).join(', ') || 'nothing';
+      throw new Error(`${context}: '${reference}' is not in ${axis} (there: ${known}).`);
+    }
+    at = place.before !== undefined ? hit.start : hit.end;
+  } else if (place.position !== undefined && place.position <= elements.length) {
+    at = elements[place.position - 1].start;
+  } else if (elements.length > 0) {
+    at = elements[elements.length - 1].end;
+  }
+  if (at === undefined) return spliceBefore(doc, '<Qry:runtimeProperties', fragment, `${context}: insertion point`);
+  const isEnd = elements.some((e) => e.end === at);
+  return isEnd ? doc.slice(0, at) + '\n' + fragment + doc.slice(at) : doc.slice(0, at) + fragment + '\n' + doc.slice(at);
 }
 
 export interface UpdateQueryLayoutArgs {
@@ -854,6 +959,20 @@ export async function bwUpdateQueryLayout(
       if (!op.target || !['rows', 'columns', 'free'].includes(op.target)) {
         throw new Error(`add requires a target of rows, columns, or free.`);
       }
+      checkLayoutPlace(op);
+    } else if (op.action === 'move') {
+      if (Boolean(op.infoobject) === Boolean(op.structure)) throw new Error('move requires either an infoobject or a structure.');
+      if (op.structure && !['key_figures', 'characteristics'].includes(op.structure)) {
+        throw new Error('move: structure is "key_figures" or "characteristics".');
+      }
+      if (op.target !== undefined && !['rows', 'columns', 'free'].includes(op.target)) {
+        throw new Error('move: target is rows, columns, or free.');
+      }
+      if (op.structure && op.target === 'free') throw new Error('move: a structure belongs in the rows or the columns.');
+      checkLayoutPlace(op);
+      if (op.target === undefined && op.position === undefined && op.before === undefined && op.after === undefined) {
+        throw new Error('move requires a target, a position, before or after.');
+      }
     } else if (op.action === 'remove') {
       if (!op.infoobject) throw new Error('remove requires an infoobject.');
     } else if (op.action === 'add_structure') {
@@ -864,7 +983,7 @@ export async function bwUpdateQueryLayout(
     } else if (op.action === 'remove_structure') {
       if (!op.structure_name) throw new Error('remove_structure requires a structure_name.');
     } else {
-      throw new Error(`Invalid action '${op.action}' (expected add, remove, add_structure, or remove_structure).`);
+      throw new Error(`Invalid action '${op.action}' (expected add, remove, move, add_structure, or remove_structure).`);
     }
   }
 
@@ -894,11 +1013,15 @@ export async function bwUpdateQueryLayout(
         const descEsc = escapeXml(op.description ?? iobj);
         const vid = allocateVirtualId(doc);
         const dimFragment = buildLayoutDimension(op.target!, vid, iobj, descEsc, op.description !== undefined);
-        doc = spliceBefore(doc, '<Qry:runtimeProperties', dimFragment, 'layout add: dimension insertion point');
+        doc = insertAxisElement(doc, op.target!, dimFragment, op, `add ${iobj}`);
         const selFragment =
           `<Qry:selections xsi:type="Qry:StandardFilterSelection" dimension="${vid}" infoObject="${iobj}" usageType="asStartValue"/>`;
         doc = insertIntoFilter(doc, selFragment, 'layout add: filter bookkeeping entry');
         summary.push(`add ${iobj} to ${op.target}`);
+      } else if (op.action === 'move') {
+        const moved = moveAxisElement(doc, op);
+        doc = moved.doc;
+        summary.push(moved.summary);
       } else if (op.action === 'remove') {
         const iobj = op.infoobject!.toUpperCase();
         const dim = matchDimensionElement(doc, iobj);
