@@ -324,6 +324,27 @@ function explicitSettingAttrs(node: Record<string, unknown> | undefined): Record
 }
 
 /**
+ * Currency translation or unit conversion of a member, in the field names the write tools
+ * take. type_variables are the variables the conversion type itself is defined with.
+ */
+export function parseMemberConversion(
+  node: Record<string, unknown> | undefined,
+  variableMap: Map<string, { technicalName: string }>
+): Record<string, unknown> | undefined {
+  const attrs = explicitSettingAttrs(node);
+  if (!attrs || !attrs['type']) return undefined;
+  const name = (id: unknown) => variableMap.get(String(id))?.technicalName ?? String(id);
+  const out: Record<string, unknown> = { type: String(attrs['type']) };
+  if (attrs['target'] !== undefined) out['target'] = String(attrs['target']);
+  if (attrs['variable'] !== undefined) out['target_variable'] = name(attrs['variable']);
+  const typeVariables = ['targetVariable', 'sourceVariable', 'exchangeRateVariable', 'dateVariable', 'timeShiftVariable']
+    .filter((k) => attrs[k] !== undefined)
+    .map((k) => name(attrs[k]));
+  if (typeVariables.length > 0) out['type_variables'] = typeVariables;
+  return out;
+}
+
+/**
  * Result and single value calculation of a member, in the field names the write tools
  * take. undefined while the member uses the default calculation.
  */
@@ -445,6 +466,10 @@ function parseMemberRecursive(
   }
   const scaling = explicitSettingAttrs(member['Qry:scaling'] as Record<string, unknown> | undefined);
   if (scaling) result['scaling'] = scaling;
+  for (const kind of ['currency', 'unit'] as const) {
+    const conversion = parseMemberConversion(member[`Qry:${kind}Conversion`] as Record<string, unknown> | undefined, variableMap);
+    if (conversion) result[`${kind}_conversion`] = conversion;
+  }
   const calculation = parseMemberCalculation(member['Qry:calculation'] as Record<string, unknown> | undefined);
   if (calculation) result['calculation'] = calculation;
   const planning = parseMemberPlanning(member, localMemberMap);
@@ -704,6 +729,13 @@ function renderMemberLines(members: unknown[], indent: string, lines: string[]):
       if (calc['single_values_as'] !== 'blank') flags.push(`singleValuesAs=${calc['single_values_as']}`);
       flags.push(`applyToResult=${calc['apply_to_result']}`);
       if (calc['cumulation']) flags.push('cumulated');
+    }
+    for (const kind of ['currency', 'unit'] as const) {
+      const conv = m[`${kind}_conversion`] as Record<string, unknown> | undefined;
+      if (!conv) continue;
+      const target = conv['target'] ?? (conv['target_variable'] ? `variable ${conv['target_variable']}` : undefined);
+      const typeVariables = conv['type_variables'] as string[] | undefined;
+      flags.push(`${kind}Conversion=${conv['type']}${target ? ` → ${target}` : ''}${typeVariables ? ` (variables ${typeVariables.join(', ')})` : ''}`);
     }
     const memberEa = m['exceptionAggregation'] as Record<string, unknown> | undefined;
     if (memberEa) flags.push(`exc.agg=${formatExceptionAggregation(memberEa)}`);

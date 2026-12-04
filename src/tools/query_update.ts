@@ -1,3 +1,4 @@
+import { conversionElement, conversionKey, conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type MemberConversion } from './query_conversion.js';
 import { BwClient, createClientFromEnv, bwSeg, lockSessionHeader } from '../bw-client.js';
 import { QUERY_ACCEPT_LIST, queryAccept, queryWriteMediaType, variableAccept, ckfAccept, rkfAccept, structureAccept } from './query.js';
 import { TEXT_NODE } from './hierarchy.js';
@@ -1882,6 +1883,10 @@ export interface MemberProperties {
   scaling?: number | false;
   /** Result and single value calculation, or false to restore the default. */
   calculation?: MemberCalculation | false;
+  /** Currency translation of the member, or false to remove it. */
+  currency_conversion?: MemberConversion | false;
+  /** Unit conversion of the member, or false to remove it. */
+  unit_conversion?: MemberConversion | false;
 }
 
 export interface MemberCalculation {
@@ -1920,6 +1925,7 @@ export const SINGLE_VALUES_AS_VALUES = [
 const MEMBER_PROPERTY_KEYS = [
   'decimals', 'hidden', 'sign_inversion', 'exception_aggregation', 'description', 'input_mode',
   'disaggregation', 'disaggregation_reference', 'constant_selection', 'scaling', 'calculation',
+  'currency_conversion', 'unit_conversion',
 ];
 const CALCULATION_KEYS = ['result_as', 'single_values_as', 'apply_to_result', 'cumulation'];
 
@@ -2798,13 +2804,20 @@ function isSelectionMember(memberXml: string): boolean {
 }
 
 /** Apply a MemberProperties object to a member XML string (each field replaces its element). */
-export function applyMemberProperties(memberXml: string, props: MemberProperties, doc: string): string {
+export function applyMemberProperties(memberXml: string, props: MemberProperties, doc: string, conversions?: Map<string, string>): string {
   // An unknown key would otherwise be dropped while the save still reports success.
   const unknown = Object.keys(props).filter((k) => !MEMBER_PROPERTY_KEYS.includes(k));
   if (unknown.length > 0) {
     throw new Error(`Unknown member propert${unknown.length > 1 ? 'ies' : 'y'}: ${unknown.join(', ')}. Known: ${MEMBER_PROPERTY_KEYS.join(', ')}.`);
   }
   let out = memberXml;
+  for (const kind of ['currency', 'unit'] as const) {
+    const spec = props[`${kind}_conversion`];
+    if (spec === undefined) continue;
+    const element = spec === false ? conversionElement(kind, false) : conversions?.get(conversionKey(kind, spec));
+    if (!element) throw new Error(`${kind}_conversion can be set on the members of a query structure only.`);
+    out = setMemberChildElement(out, `${kind}Conversion`, element);
+  }
   if (props.scaling !== undefined) {
     if (props.scaling === false) {
       out = setMemberChildElement(out, 'scaling', '<Qry:scaling default="true"/>');
@@ -3606,6 +3619,14 @@ async function resolveStructure(
  * bw_update_query_layout add_structure — findKeyFigureStructure matches both
  * forms (the reusable form only carries extra open-tag attributes).
  */
+/** The InfoProvider a query is built on. */
+async function queryProviderName(client: BwClient, queryName: string): Promise<string> {
+  const body = (await client.get(`/sap/bw/modeling/query/${bwSeg(queryName.toLowerCase())}/a`, queryAccept())).body;
+  const provider = mainComponentProviderName(body);
+  if (!provider) throw new Error(`Query '${queryName.toUpperCase()}' names no InfoProvider.`);
+  return provider;
+}
+
 export async function bwUpdateQueryKeyFigures(
   client: BwClient,
   args: UpdateQueryKeyFiguresArgs
@@ -3734,6 +3755,17 @@ export async function bwUpdateQueryKeyFigures(
     collectFormulaVariables(op.formula, formulaVariableNames);
     collectFormulaVariables(op.inverse?.formula, formulaVariableNames);
   }
+  const conversionRequests = ops.flatMap((op) =>
+    (['currency', 'unit'] as const).flatMap((kind) => {
+      const spec = op.properties?.[`${kind}_conversion`];
+      return spec ? [{ kind, spec }] : [];
+    })
+  );
+  const conversions =
+    conversionRequests.length > 0
+      ? await prepareConversions(client, await queryProviderName(client, args.query_name), conversionRequests)
+      : { elements: new Map<string, string>(), definitions: [] };
+  const touchesConversions = ops.some((op) => op.properties?.currency_conversion !== undefined || op.properties?.unit_conversion !== undefined);
   const formulaVariables: ResolvedVariable[] = [];
   for (const name of formulaVariableNames) {
     const resolved = await resolveVariable(client, name);
@@ -3751,7 +3783,8 @@ export async function bwUpdateQueryKeyFigures(
   const summary: string[] = [];
   const mutate = (xml: string): string => {
     let doc = xml;
-    doc = embedVariableDefinitions(doc, [...formulaVariables, ...restrictionVariables.definitions]);
+    const conversionVariablesBefore = touchesConversions ? conversionVariableIds(doc) : undefined;
+    doc = embedVariableDefinitions(doc, [...formulaVariables, ...restrictionVariables.definitions, ...conversions.definitions]);
     for (const op of ops) {
       if (op.action === 'add_key_figure') {
         const kyf = op.infoobject!.toUpperCase();
@@ -3759,7 +3792,7 @@ export async function bwUpdateQueryKeyFigures(
         const restrictionGroups = buildRestrictionGroups(op.restrictions, restrictionVariables);
         const vid = allocateVirtualId(doc);
         let memberXml = buildKeyFigureMember(vid, kyf, descEsc, op.description !== undefined, restrictionGroups);
-        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
+        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         doc = insertKeyFigureMember(doc, memberXml, structureTarget, { parent: op.parent, position: op.position });
         summary.push(`add key figure ${kyf}`);
       } else if (op.action === 'add_ckf' || op.action === 'add_rkf') {
@@ -3782,7 +3815,7 @@ export async function bwUpdateQueryKeyFigures(
         const dupMemberId = findMemberReferencingComponent(doc, resolved.componentId);
         const vid = allocateVirtualId(doc);
         let memberXml = buildComponentMember(vid, resolved.componentId, descEsc, op.description !== undefined, restrictionGroups);
-        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
+        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         doc = insertKeyFigureMember(doc, memberXml, structureTarget, { parent: op.parent, position: op.position });
         let entry = `add ${kind.toUpperCase()} ${op.component_name!.toUpperCase()}`;
         if (dupMemberId) {
@@ -3799,7 +3832,7 @@ export async function bwUpdateQueryKeyFigures(
         if (op.exception_aggregation !== undefined) {
           memberXml = setMemberChildElement(memberXml, 'exceptionAggregation', excAggEl(op.exception_aggregation));
         }
-        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
+        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         if (op.inverse) {
           memberXml = withInverseFormula(memberXml, ...inverseFor(doc, op.inverse, vid));
         }
@@ -3838,7 +3871,7 @@ export async function bwUpdateQueryKeyFigures(
           'set_member_properties',
           kind
         );
-        let updated = op.properties ? applyMemberProperties(member.full, op.properties, doc) : member.full;
+        let updated = op.properties ? applyMemberProperties(member.full, op.properties, doc, conversions.elements) : member.full;
         if (op.inverse) {
           updated = withInverseFormula(updated, ...inverseFor(doc, op.inverse, member.id));
         }
@@ -3886,7 +3919,7 @@ export async function bwUpdateQueryKeyFigures(
       } else if (op.action === 'add_selection') {
         const vid = allocateVirtualId(doc);
         let memberXml = buildSelectionMember(vid, escapeXml(op.description!), op.restrictions!, restrictionVariables);
-        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc);
+        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         doc = insertCharacteristicMember(doc, memberXml, op.position, 'add_selection');
         summary.push(`add selection member '${op.description}'`);
       } else if (op.action === 'set_member_restrictions') {
@@ -3957,7 +3990,7 @@ export async function bwUpdateQueryKeyFigures(
         );
       }
     }
-    return doc;
+    return conversionVariablesBefore ? dropUnusedConversionVariables(doc, conversionVariablesBefore) : doc;
   };
 
   const { messages } = await withQueryDocument(client, args.query_name, mutate, args.transport);

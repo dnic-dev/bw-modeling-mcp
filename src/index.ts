@@ -3789,6 +3789,32 @@ const TOOL_DEFINITIONS = [
                     scaling: {
                       description: 'Scaling as a power of ten, 0-9 (3 = thousands), or false to restore the default.',
                     },
+                    currency_conversion: {
+                      description:
+                        'Currency translation of the member, or false to remove it. type names the currency translation type; only ' +
+                        'the types usable on the InfoProvider of the query are accepted. A type that defines its ' +
+                        'target itself takes nothing else. A type that leaves the target open needs target (a fixed ' +
+                        'currency key) or target_variable (a variable on 0CURRENCY). Variables the type is defined ' +
+                        'with are embedded in the query automatically. Query structure members only.',
+                      properties: {
+                        type: { type: 'string' },
+                        target: { type: 'string' },
+                        target_variable: { type: 'string' },
+                      },
+                    },
+                    unit_conversion: {
+                      description:
+                        'Unit conversion of the member, or false to remove it. type names the unit conversion type; only ' +
+                        'the types usable on the InfoProvider of the query are accepted. A type that defines its ' +
+                        'target itself takes nothing else. A type that leaves the target open needs target (a fixed ' +
+                        'unit key) or target_variable (a variable on 0UNIT). Variables the type is defined ' +
+                        'with are embedded in the query automatically. Query structure members only.',
+                      properties: {
+                        type: { type: 'string' },
+                        target: { type: 'string' },
+                        target_variable: { type: 'string' },
+                      },
+                    },
                     calculation: {
                       description:
                         'Local calculation of the member, or false to restore the default. Fields not given keep ' +

@@ -359,6 +359,7 @@ src/
     │                     # with two structures (Qry:gridCells / Qry:helpCells)
     ├── query_exceptions.ts # bw_update_query_exceptions — exceptions (Qry:exceptions) of a query
     ├── query_conditions.ts # bw_update_query_conditions — conditions (Qry:conditions) of a query
+    ├── query_conversion.ts # currency translation and unit conversion of structure members, checked against the provider's conversion types
     ├── reporting.ts      # bw_query_data, bw_get_filter_values — BICS reporting endpoint (/sap/bw/modeling/comp/reporting)
     ├── query_statistics.ts # bw_query_statistics and bw_query_data with_statistics — RSDDSTAT* through
     │                     # ADT DataPreview; every statement fixed, escaped and within 255 characters
