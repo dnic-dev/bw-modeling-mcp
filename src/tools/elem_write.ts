@@ -30,7 +30,7 @@ import {
   type KeyFigureRestriction,
 } from './query_update.js';
 import type { RkfRestriction, RkfRestrictionValue, RkfOperator } from './rkf_create.js';
-import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral } from './variable.js';
+import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral, checkDefaultValues, characteristicDefaultXml, parseDefaultValues, defaultValuesReadBack, type VariableDefaultValue } from './variable.js';
 import { linkedComponentsNote } from './query_check.js';
 
 /**
@@ -1896,6 +1896,8 @@ export interface UpdateVariableArgs {
   processing_type?: 'UserEntry' | 'CustomerExit' | 'Authorization' | 'ReplacementPath';
   /** Formula variables: the default value, or null to remove it. */
   default_value?: number | null;
+  /** Characteristic value variables: the default values; null or [] removes them. */
+  default_values?: VariableDefaultValue[] | null;
   /** Formula variables of dimension Amount or Price. */
   currency?: string;
   /** Formula variables of dimension Quantity or Price. */
@@ -1951,6 +1953,25 @@ export function applyVariableChanges(
     }
   }
 
+  const variableType = main.match(/<Qry:type>(CharacteristicValue|HierarchyNodes|Hierarchy|Formula|Text)<\/Qry:type>/)?.[1] ?? '';
+  const representsNow = main.match(/<Qry:represents>([^<]*)<\/Qry:represents>/)?.[1] ?? '';
+  const representsThen = args.represents ?? representsNow;
+  if (args.default_values !== undefined) {
+    if (variableType !== 'CharacteristicValue') {
+      throw new Error('default_values can only be changed on a characteristic value variable.');
+    }
+    checkDefaultValues(representsThen, args.default_values ?? []);
+  } else if (variableType === 'CharacteristicValue' && args.represents !== undefined && args.represents !== representsNow) {
+    try {
+      checkDefaultValues(representsThen, parseDefaultValues(main));
+    } catch (err) {
+      throw new Error(
+        `The default values of the variable do not fit "${representsThen}" (${err instanceof Error ? err.message : String(err)}). ` +
+          'Pass default_values with the change, or [] to remove them.'
+      );
+    }
+  }
+
   if (/<Qry:type>Text<\/Qry:type>/.test(main)) {
     const current = main.match(/<Qry:procType>([^<]*)<\/Qry:procType>/)?.[1] ?? '';
     const target = args.processing_type ?? current;
@@ -1996,6 +2017,15 @@ export function applyVariableChanges(
       `<Qry:defaultValues>${defaultSelectionXml('1FORMULA', defaultValue.literal ?? undefined)}</Qry:defaultValues>`
     );
     applied.push(defaultValue.literal === null ? 'default value removed' : `default value set to ${args.default_value}`);
+  }
+
+  if (args.default_values !== undefined) {
+    const re = /<Qry:defaultValues\b[^>]*?(\/>|>[\s\S]*?<\/Qry:defaultValues>)/;
+    if (!re.test(main)) throw new Error('Document has no <Qry:defaultValues> element.');
+    const iobj = mainOpen.match(/\binfoObject="([^"]*)"/)?.[1] ?? '';
+    const values = args.default_values ?? [];
+    main = main.replace(re, () => `<Qry:defaultValues>${characteristicDefaultXml(iobj, values)}</Qry:defaultValues>`);
+    applied.push(values.length === 0 ? 'default values removed' : `default values set (${values.length})`);
   }
 
   if (args.description !== undefined) {
@@ -2099,12 +2129,13 @@ export async function bwUpdateVariable(client: BwClient, args: UpdateVariableArg
     args.represents === undefined &&
     args.processing_type === undefined &&
     args.default_value === undefined &&
+    args.default_values === undefined &&
     args.currency === undefined &&
     args.unit === undefined
   ) {
     throw new Error(
       'Nothing to do: pass description, ready_for_input, input_type, represents, processing_type, ' +
-        'default_value, currency and/or unit.'
+        'default_value, default_values, currency and/or unit.'
     );
   }
 
@@ -2129,6 +2160,8 @@ export async function bwUpdateVariable(client: BwClient, args: UpdateVariableArg
 
   const elemUid = document.match(/<Qry:mainComponent\b[^>]*?\bid="([^"]+)"/)?.[1];
   const recorded = args.transport_request && elemUid ? await recordedIn(client, elemUid) : undefined;
+  const storedDefaults =
+    args.default_values && args.default_values.length > 0 ? await defaultValuesReadBack(client, nameUpper, args.default_values) : {};
 
   return JSON.stringify(
     {
@@ -2137,6 +2170,7 @@ export async function bwUpdateVariable(client: BwClient, args: UpdateVariableArg
       technical_name: nameUpper,
       ...(elemUid ? { uid: elemUid } : {}),
       applied_operations: applied,
+      ...storedDefaults,
       ...(args.transport_request ? { transport_request: args.transport_request.toUpperCase() } : {}),
       ...(recorded ? { recorded_in: recorded } : {}),
       consistency_messages: messages,

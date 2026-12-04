@@ -16,6 +16,8 @@
 
 - **Query layout: positions, moving, display attributes** — `bw_update_query_layout` places a characteristic where it is wanted (`position`, `before`, `after`) instead of always appending it, and the new `move` action takes a characteristic or a structure to another place in its area or to another area. The element is carried over unchanged, so description, display settings, hierarchy and filter stay; removing and adding it again lost them. `bw_update_query_characteristic` takes `attributes`: the display attributes shown next to a characteristic, in their order, each with its own display, text type and a hidden switch. `bw_get_query` lists them under the characteristic. Verified on BW/4HANA; positions and moves also on SAP BW 7.5.
 
+- **Default values of characteristic value variables** — `bw_create_variable` and `bw_update_variable` take `default_values`: the values a variable proposes on the variable screen. A variable for a single value takes one value, one for an interval one interval, one for several single values a list, and a selection option any mix of values with a comparison operator, intervals and exclusions. `bw_get_variable` returns them in the same shape. The backend reads a value in the display format of the characteristic and stores one it cannot read as something else without a message — a calendar month passed as `202401` instead of `01.2024` ends up as another month — so both tools read the variable back and report the stored values where they differ. Verified on BW/4HANA and SAP BW 7.5.
+
 ### Fixed
 
 - **The upper bound of an interval in a member restriction is shown** — `bw_get_query` printed an interval on a structure member with its lower bound only.

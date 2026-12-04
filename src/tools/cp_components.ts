@@ -1,7 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import { BwClient, bwSeg, stripInfoAreaSentinel } from '../bw-client.js';
 import { ckfAccept, rkfAccept, structureAccept, variableAccept, parseExceptionAggregation } from './query.js';
-import { parseDecimal, userDecimalSeparator } from './variable.js';
+import { parseDecimal, userDecimalSeparator, parseDefaultValues } from './variable.js';
 
 // ── XML Parser ───────────────────────────────────────────────────────────────
 
@@ -575,6 +575,7 @@ export async function bwGetVariable(
 
   const variableType = textOf(mainComp['Qry:type']);
   const formula = variableType === 'Formula' ? await formulaVariableDetails(client, mainComp, body) : {};
+  const defaultValues = parseDefaultValues(body);
 
   return JSON.stringify(
     {
@@ -598,6 +599,7 @@ export async function bwGetVariable(
             ...(replacementPath?.['@_name'] ? { replacement_variable: replacementPath['@_name'] } : {}),
           }
         : {}),
+      ...(variableType === 'CharacteristicValue' && defaultValues.length > 0 ? { default_values: defaultValues } : {}),
       ...(hierarchyName ? { hierarchy_name: hierarchyName } : {}),
       ...(hierarchyVersion ? { hierarchy_version: hierarchyVersion } : {}),
       ...(hierarchyDateTo ? { hierarchy_date_to: hierarchyDateTo } : {}),

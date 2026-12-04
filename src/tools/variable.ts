@@ -35,6 +35,8 @@ export interface CreateVariableArgs {
   dimension?: FormulaDimension;
   /** Formula variables only: the value proposed on the variable screen. */
   default_value?: number;
+  /** Characteristic value variables: the values proposed on the variable screen. */
+  default_values?: VariableDefaultValue[];
   /** Formula variables of dimension Amount or Price: the currency key. */
   currency?: string;
   /** Formula variables of dimension Quantity or Price: the unit of measure. */
@@ -154,6 +156,119 @@ export async function formulaDefaultLiteral(client: BwClient, value: number): Pr
   return formatDecimal(value, separator);
 }
 
+/** One default value of a characteristic value variable. */
+export interface VariableDefaultValue {
+  value: string;
+  /** Upper bound; makes the entry an interval. */
+  high?: string;
+  /** Comparison for a single value of a selection option; an interval is always Between. */
+  operator?: (typeof DEFAULT_VALUE_OPERATORS)[number];
+  /** Selection option only: exclude the value or interval. */
+  exclude?: boolean;
+}
+
+export const DEFAULT_VALUE_OPERATORS = ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'] as const;
+export type VariableRepresents = 'Interval' | 'SingleValue' | 'SeveralSingleValues' | 'SelectionOption';
+
+/**
+ * The default values a variable can hold follow what it represents: one value, one interval,
+ * several values, or any mix of values, comparisons, intervals and exclusions.
+ */
+export function checkDefaultValues(represents: string, values: VariableDefaultValue[]): void {
+  if (!Array.isArray(values)) throw new Error('default_values must be a list.');
+  const seen = new Set<string>();
+  values.forEach((v, i) => {
+    const where = `default_values, entry ${i + 1}`;
+    if (v === null || typeof v !== 'object' || v.value === undefined || String(v.value) === '') {
+      throw new Error(`${where}: value is required.`);
+    }
+    const isInterval = v.high !== undefined && String(v.high) !== '';
+    if (v.operator !== undefined && !(DEFAULT_VALUE_OPERATORS as readonly string[]).includes(v.operator)) {
+      throw new Error(`${where}: operator '${v.operator}' is not valid; use one of ${DEFAULT_VALUE_OPERATORS.join(', ')}.`);
+    }
+    if (isInterval && v.operator !== undefined) throw new Error(`${where}: an interval takes no operator.`);
+    const plain = !isInterval && (v.operator ?? 'Equal') === 'Equal' && !v.exclude;
+    if (represents === 'Interval') {
+      if (!isInterval || v.exclude) throw new Error(`${where}: a variable representing an interval takes one interval (value and high).`);
+    } else if (represents !== 'SelectionOption' && !plain) {
+      throw new Error(`${where}: a variable representing ${represents === 'SingleValue' ? 'a single value' : 'several single values'} takes plain values; intervals, operators and exclusions need a selection option.`);
+    }
+    const key = `${v.exclude ? '!' : ''}${v.operator ?? ''}|${v.value}|${v.high ?? ''}`;
+    if (seen.has(key)) throw new Error(`${where}: '${v.value}' is listed twice.`);
+    seen.add(key);
+  });
+  if (values.length > 1 && (represents === 'SingleValue' || represents === 'Interval')) {
+    throw new Error(`default_values: a variable representing ${represents === 'SingleValue' ? 'a single value' : 'an interval'} takes one entry, not ${values.length}.`);
+  }
+}
+
+/** The defaultValues selection of a characteristic value variable. */
+export function characteristicDefaultXml(iobjName: string, values: VariableDefaultValue[]): string {
+  if (values.length === 0) return defaultSelectionXml(iobjName);
+  const bound = (tag: string, value: string) => {
+    const v = escapeXml(String(value));
+    return `<Qry:${tag} internalValue="${v}"><Qry:type>Value</Qry:type><Qry:value>${v}</Qry:value></Qry:${tag}>`;
+  };
+  const tokens = values.map((v) => {
+    const isInterval = v.high !== undefined && String(v.high) !== '';
+    return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter"${v.exclude ? ' exclude="true"' : ''} operator="${isInterval ? 'Between' : v.operator ?? 'Equal'}">` +
+      bound('fromValue', v.value) +
+      (isInterval ? bound('toValue', v.high!) : '') +
+      `</Qry:tokens>`;
+  }).join('');
+  return `<Qry:selections infoObject="${iobjName}" paramSelectionType="Default" usageType="asFilter">${tokens}</Qry:selections>`;
+}
+
+/** The default values a variable document carries, in the shape default_values takes. */
+export function parseDefaultValues(body: string): VariableDefaultValue[] {
+  const block = body.match(/<Qry:defaultValues>([\s\S]*?)<\/Qry:defaultValues>/)?.[1] ?? '';
+  const out: VariableDefaultValue[] = [];
+  for (const m of block.matchAll(/<Qry:tokens\b([^>]*)>([\s\S]*?)<\/Qry:tokens>/g)) {
+    const valueOf = (tag: string) => m[2].match(new RegExp(`<Qry:${tag}\\b[^>]*>[\\s\\S]*?<Qry:value>([^<]*)</Qry:value>`))?.[1];
+    const value = valueOf('fromValue');
+    if (value === undefined) continue;
+    const high = valueOf('toValue');
+    const operator = m[1].match(/\boperator="([^"]*)"/)?.[1] ?? 'Equal';
+    const unescape = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+    out.push({
+      value: unescape(value),
+      ...(high !== undefined && high !== '' ? { high: unescape(high) } : {}),
+      ...(operator !== 'Equal' && operator !== 'Between' ? { operator: operator as VariableDefaultValue['operator'] } : {}),
+      ...(/\bexclude="true"/.test(m[1]) ? { exclude: true } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * What the backend made of the default values just written. It reads a value in the format the
+ * characteristic is displayed in and stores one it cannot read as something else, without a
+ * message, so the stored values are compared with the ones asked for.
+ */
+export async function defaultValuesReadBack(
+  client: BwClient,
+  variableName: string,
+  requested: VariableDefaultValue[],
+): Promise<{ default_values_stored?: VariableDefaultValue[]; default_values_note?: string }> {
+  let stored: VariableDefaultValue[];
+  try {
+    const path = `/sap/bw/modeling/variable/${bwSeg(variableName.toLowerCase())}/a?forceCacheUpdate=true`;
+    stored = parseDefaultValues((await client.get(path, variableAccept())).body);
+  } catch {
+    return { default_values_note: 'The default values could not be read back; check them with bw_get_variable.' };
+  }
+  const shape = (values: VariableDefaultValue[]) =>
+    JSON.stringify(values.map((v) => [String(v.value), v.high !== undefined && String(v.high) !== '' ? String(v.high) : '', v.operator ?? 'Equal', Boolean(v.exclude)]));
+  if (shape(stored) === shape(requested)) return {};
+  return {
+    default_values_stored: stored,
+    default_values_note:
+      'The backend stored other default values than the ones passed. It reads a value in the format the ' +
+      'characteristic is displayed in (a calendar month as 01.2024, not 202401) and replaces a value it ' +
+      'cannot read, with "#" for example, without a message.',
+  };
+}
+
 export function defaultSelectionXml(iobjName: string, value?: string): string {
   if (value === undefined) {
     return `<Qry:selections infoObject="${iobjName}" paramSelectionType="Default" usageType="asFilter"/>`;
@@ -194,6 +309,7 @@ export function checkUnitCurrency(dimension: string, currency?: string, unit?: s
 }
 
 const FORMULA_FIELDS = ['dimension', 'default_value', 'currency', 'unit'] as const;
+const CHARACTERISTIC_FIELDS = ['default_values'] as const;
 const TEXT_FIELDS = ['replacement_type', 'replacement_interval', 'offset_start', 'offset_length', 'replacement_variable'] as const;
 
 function refuseFields(args: CreateVariableArgs, fields: readonly (keyof CreateVariableArgs)[], owner: string): void {
@@ -206,6 +322,12 @@ function validateCharacteristicArgs(args: CreateVariableArgs): void {
   if (!args.iobj_name) throw new Error('iobj_name is required for a characteristic variable.');
   refuseFields(args, FORMULA_FIELDS, 'formula variables only (variable_type "Formula")');
   refuseFields(args, TEXT_FIELDS, 'text variables only (variable_type "Text")');
+  if (args.default_values !== undefined) {
+    if ((args.variable_type ?? 'CharacteristicValue') !== 'CharacteristicValue') {
+      throw new Error('default_values applies to characteristic value variables; a hierarchy or hierarchy node variable takes none here.');
+    }
+    checkDefaultValues(args.represents ?? 'Interval', args.default_values);
+  }
 }
 
 /** The processing type of a text variable: by replacement path when it names a characteristic. */
@@ -215,6 +337,7 @@ export function textProcType(args: CreateVariableArgs): string {
 
 export function validateTextArgs(args: CreateVariableArgs): void {
   refuseFields(args, FORMULA_FIELDS, 'formula variables only (variable_type "Formula")');
+  refuseFields(args, CHARACTERISTIC_FIELDS, 'characteristic value variables only');
   const procType = textProcType(args);
   if (procType !== 'ReplacementPath' && procType !== 'CustomerExit' && procType !== 'UserEntry') {
     throw new Error(`A text variable is filled by "ReplacementPath", "CustomerExit" or "UserEntry", not "${procType}".`);
@@ -489,7 +612,7 @@ export async function bwCreateVariable(
       <adtcore:packageRef adtcore:packageName="${escapeXml(pkg)}" adtcore:type="VAR"/>
     </Qry:entityProperties>
     <Qry:defaultValues>
-      ${defaultSelectionXml(iobjName, defaultLiteral)}
+      ${args.default_values && !isFormula && !isText ? characteristicDefaultXml(iobjName, args.default_values) : defaultSelectionXml(iobjName, defaultLiteral)}
     </Qry:defaultValues>
     ${isFormula ? unitCurrencyXml(args.currency, args.unit) : ''}
     ${replacementPathXml}
@@ -529,6 +652,11 @@ export async function bwCreateVariable(
     }
   }
 
+  const storedDefaults =
+    args.default_values && args.default_values.length > 0 && !isFormula && !isText
+      ? await defaultValuesReadBack(client, nameUpper, args.default_values)
+      : {};
+
   return JSON.stringify(
     {
       success: true,
@@ -541,6 +669,8 @@ export async function bwCreateVariable(
       variable_type: variableType,
       ...(isFormula ? { dimension } : {}),
       ...(defaultLiteral !== undefined ? { default_value: args.default_value } : {}),
+      ...(args.default_values && args.default_values.length > 0 ? { default_values: args.default_values } : {}),
+      ...storedDefaults,
       ...(isFormula && args.currency ? { currency: args.currency.toUpperCase() } : {}),
       ...(isFormula && args.unit ? { unit: args.unit.toUpperCase() } : {}),
       ...(isText && procType === 'ReplacementPath'

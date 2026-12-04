@@ -49,7 +49,7 @@ import {
 } from './tools/hierarchy.js';
 import { bwGetQuery, bwCreateQuery } from './tools/query.js';
 import { bwCheckQueryComponent } from './tools/query_check.js';
-import { bwCreateVariable, CreateVariableArgs, type FormulaDimension } from './tools/variable.js';
+import { bwCreateVariable, CreateVariableArgs, type FormulaDimension, type VariableDefaultValue } from './tools/variable.js';
 import { bwUpdateQueryLayout, bwUpdateQueryFilter, bwUpdateQueryKeyFigures, bwUpdateQuerySettings, EXCEPTION_AGGREGATION_TYPES, LayoutOperation, FilterOperation, KeyFigureOperation, UpdateQuerySettingsArgs } from './tools/query_update.js';
 import { bwUpdateQueryCharacteristic, UpdateQueryCharacteristicArgs } from './tools/query_characteristic.js';
 import { bwUpdateQueryCells, UpdateQueryCellsArgs } from './tools/query_cells.js';
@@ -3187,6 +3187,28 @@ const TOOL_DEFINITIONS = [
             enum: ['Number', 'Amount', 'Quantity', 'Price', 'Quota', 'Date', 'Time'],
             description: 'Formula variables only: what the number stands for. Defaults to Number.',
           },
+          default_values: {
+            type: 'array',
+            description:
+              'Characteristic value variables only: the values proposed on the variable screen. What fits follows ' +
+              'represents: one value (SingleValue), one interval (Interval), several values (SeveralSingleValues), ' +
+              'or any mix of values, comparisons, intervals and exclusions (SelectionOption). The stored values are ' +
+              'read back and reported where they differ from the ones passed.',
+            items: {
+              type: 'object',
+              properties: {
+                value: { type: 'string', description: 'The value as the characteristic displays it (a calendar month as "01.2024"); the lower bound of an interval.' },
+                high: { type: 'string', description: 'Upper bound; makes the entry an interval.' },
+                operator: {
+                  type: 'string',
+                  enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+                  description: 'Selection option only: comparison for a single value (default Equal).',
+                },
+                exclude: { type: 'boolean', description: 'Selection option only: exclude the value or interval.' },
+              },
+              required: ['value'],
+            },
+          },
           default_value: {
             type: 'number',
             description: 'Formula variables only: the value proposed on the variable screen. BW parses it in the logon user\'s decimal notation, so a fractional value needs read access to that setting (USR01 through ADT DataPreview); without it only whole numbers are accepted.',
@@ -3281,6 +3303,27 @@ const TOOL_DEFINITIONS = [
             type: 'string',
             enum: ['UserEntry', 'CustomerExit', 'Authorization', 'ReplacementPath'],
             description: 'How the variable is filled. ReplacementPath is limited to the current-member variant, the same one bw_create_variable writes. A formula variable takes UserEntry or CustomerExit only.',
+          },
+          default_values: {
+            type: ['array', 'null'],
+            description:
+              'Characteristic value variables only: the values proposed on the variable screen, replacing the ' +
+              'current ones; null or [] removes them. What fits follows represents, as in bw_create_variable. ' +
+              'A change of represents is refused while the current default values do not fit the new one.',
+            items: {
+              type: 'object',
+              properties: {
+                value: { type: 'string', description: 'The value as the characteristic displays it (a calendar month as "01.2024"); the lower bound of an interval.' },
+                high: { type: 'string', description: 'Upper bound; makes the entry an interval.' },
+                operator: {
+                  type: 'string',
+                  enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+                  description: 'Selection option only: comparison for a single value (default Equal).',
+                },
+                exclude: { type: 'boolean', description: 'Selection option only: exclude the value or interval.' },
+              },
+              required: ['value'],
+            },
           },
           default_value: {
             type: ['number', 'null'],
@@ -9173,6 +9216,7 @@ async function handleToolCall(
           replacement_variable: args?.replacement_variable as string | undefined,
           dimension: args?.dimension as FormulaDimension | undefined,
           default_value: args?.default_value as number | undefined,
+          default_values: args?.default_values as VariableDefaultValue[] | undefined,
           unit: args?.unit as string | undefined,
           currency: args?.currency as string | undefined,
           input_type: args?.input_type as 'Optional' | 'MandatoryWithInitial' | 'MandatoryWithoutInitial' | undefined,
