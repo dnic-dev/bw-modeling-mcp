@@ -1,3 +1,4 @@
+import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter } from './query_reusable_filter.js';
 import { conversionElement, conversionKey, conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type MemberConversion } from './query_conversion.js';
 import { BwClient, createClientFromEnv, bwSeg, lockSessionHeader } from '../bw-client.js';
 import { QUERY_ACCEPT_LIST, queryAccept, queryWriteMediaType, variableAccept, ckfAccept, rkfAccept, structureAccept } from './query.js';
@@ -129,7 +130,7 @@ export function allocateVirtualId(doc: string): string {
  * document-wide match would corrupt the variable definition instead of the query
  * filter. Handles both the expanded and the self-closing filter form.
  */
-function locateFilterRegion(doc: string, what: string): { start: number; end: number } {
+export function locateFilterRegion(doc: string, what: string): { start: number; end: number } {
   const mainIdx = doc.indexOf('<Qry:mainComponent');
   if (mainIdx < 0) {
     throw new Error(`Could not locate '<Qry:mainComponent' in the query document (${what}).`);
@@ -146,12 +147,41 @@ function locateFilterRegion(doc: string, what: string): { start: number; end: nu
   if (doc[openTagEnd - 1] === '/') {
     return { start: filterStart, end: openTagEnd + 1 };
   }
+  // A reusable filter the query uses sits inside as a Qry:filter of its own.
   const closeTag = '</Qry:filter>';
-  const closeIdx = doc.indexOf(closeTag, openTagEnd);
-  if (closeIdx < 0) {
-    throw new Error(`Could not locate '</Qry:filter>' in the query document (${what}).`);
+  const tag = /<Qry:filter\b[^>]*?(\/?)>|<\/Qry:filter>/g;
+  tag.lastIndex = openTagEnd + 1;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tag.exec(doc)) !== null) {
+    if (m[0] === closeTag) depth--;
+    else if (m[1] !== '/') depth++;
+    if (depth === 0) return { start: filterStart, end: m.index + closeTag.length };
   }
-  return { start: filterStart, end: closeIdx + closeTag.length };
+  throw new Error(`Could not locate '</Qry:filter>' in the query document (${what}).`);
+}
+
+/**
+ * The reusable filter a query uses: a Qry:filter element inside the query's own filter,
+ * or null. Its selections belong to the reusable filter, not to the query.
+ */
+export function locateReusableFilter(doc: string): { start: number; end: number } | null {
+  const region = locateFilterRegion(doc, 'reusable filter lookup');
+  const openTagEnd = doc.indexOf('>', region.start);
+  if (doc[openTagEnd - 1] === '/') return null;
+  const start = doc.indexOf('<Qry:filter', openTagEnd);
+  if (start < 0 || start >= region.end) return null;
+  const nestedOpenEnd = doc.indexOf('>', start);
+  if (doc[nestedOpenEnd - 1] === '/') return { start, end: nestedOpenEnd + 1 };
+  const closeTag = '</Qry:filter>';
+  return { start, end: doc.indexOf(closeTag, nestedOpenEnd) + closeTag.length };
+}
+
+/** The part of the query's filter that holds its own selections, behind a reusable filter it uses. */
+function ownSelectionsRegion(doc: string, what: string): { start: number; end: number } {
+  const region = locateFilterRegion(doc, what);
+  const reusable = locateReusableFilter(doc);
+  return reusable ? { start: reusable.end, end: region.end } : region;
 }
 
 /**
@@ -248,7 +278,7 @@ function findFilterSelection(
   doc: string,
   predicate: (openTag: string) => boolean
 ): { full: string; start: number; end: number } | null {
-  const region = locateFilterRegion(doc, 'selection lookup');
+  const region = ownSelectionsRegion(doc, 'selection lookup');
   const found = findSelectionElement(doc.slice(region.start, region.end), predicate);
   if (!found) return null;
   return { full: found.full, start: region.start + found.start, end: region.start + found.end };
@@ -259,7 +289,7 @@ function findFilterSelection(
  * leaving any selections inside embedded subComponents untouched.
  */
 function removeFilterSelectionsMatching(doc: string, predicate: (openTag: string) => boolean): string {
-  const region = locateFilterRegion(doc, 'selection removal');
+  const region = ownSelectionsRegion(doc, 'selection removal');
   const mutated = removeSelectionsMatching(doc.slice(region.start, region.end), predicate);
   return doc.slice(0, region.start) + mutated + doc.slice(region.end);
 }
@@ -1172,7 +1202,11 @@ export interface FilterVariableRef {
 }
 
 export interface FilterOperation {
-  action: 'set_values' | 'set_variable' | 'set_key_figure' | 'remove';
+  action: 'set_values' | 'set_variable' | 'set_key_figure' | 'remove' | 'use_reusable_filter' | 'remove_reusable_filter';
+  /** Technical name of the reusable filter (use_reusable_filter). */
+  filter_name?: string;
+  /** remove_reusable_filter: keep its restrictions as restrictions of the query (default true). */
+  keep_restrictions?: boolean;
   /**
    * Characteristic technical name. Required for set_values and remove; for
    * set_variable it is derived from the variable definition and may be omitted.
@@ -1357,7 +1391,7 @@ type FilterSelectionHit = { full: string; start: number; end: number; usage: str
 
 /** The selections of one characteristic in the query's own filter. */
 function filterSelectionsOf(doc: string, iobj: string): { axis?: FilterSelectionHit; fixed?: FilterSelectionHit } {
-  const region = locateFilterRegion(doc, 'selection lookup');
+  const region = ownSelectionsRegion(doc, 'selection lookup');
   const sub = doc.slice(region.start, region.end);
   const out: { axis?: FilterSelectionHit; fixed?: FilterSelectionHit } = {};
   const re = /<Qry:selections\b[^>]*?(\/>|>[\s\S]*?<\/Qry:selections>)/g;
@@ -1383,6 +1417,8 @@ const NEEDS_LAYOUT =
  * layout has an "asFilter" selection with its own dimension, which exists only as
  * long as it has values. tokens === null clears the list.
  */
+const REUSABLE_LINK = '<Qry:type>CINLink</Qry:type>';
+
 export function applyFilterTokens(doc: string, iobj: string, usage: TokenUsage, tokens: string | null): string {
   const { axis, fixed } = filterSelectionsOf(doc, iobj);
   if (usage === 'asStartValue') {
@@ -1394,6 +1430,10 @@ export function applyFilterTokens(doc: string, iobj: string, usage: TokenUsage, 
   }
   // A fixed filter kept in a selection of its own stays there.
   if (fixed) {
+    // A selection that links a reusable filter stays, also without restrictions of its own.
+    if (tokens === null && fixed.full.includes(REUSABLE_LINK)) {
+      return doc.slice(0, fixed.start) + setTokensInSelection(fixed.full, '', 'asFilter') + doc.slice(fixed.end);
+    }
     if (tokens === null) return doc.slice(0, fixed.start) + doc.slice(fixed.end);
     return doc.slice(0, fixed.start) + setTokensInSelection(fixed.full, tokens, 'asFilter') + doc.slice(fixed.end);
   }
@@ -1403,7 +1443,7 @@ export function applyFilterTokens(doc: string, iobj: string, usage: TokenUsage, 
     }
     const updated = setTokensInSelection(axis.full, tokens ?? '', 'asFilter').replace(
       /^(<Qry:selections\b[^>]*?\busageType=")[^"]*"/,
-      `$1${tokens === null ? 'asStartValue' : 'asStartValueAndFilter'}"`
+      `$1${tokens === null && !axis.full.includes(REUSABLE_LINK) ? 'asStartValue' : 'asStartValueAndFilter'}"`
     );
     return doc.slice(0, axis.start) + updated + doc.slice(axis.end);
   }
@@ -1599,6 +1639,11 @@ export function checkFilterOperation(op: FilterOperation): void {
     throw new Error(`Invalid usage '${op.usage}' (expected filter or default).`);
   }
   const what = `${op.action} on '${op.infoobject ?? op.variable_name ?? op.key_figure ?? ''}'`;
+  if (op.action === 'use_reusable_filter') {
+    if (!op.filter_name) throw new Error('use_reusable_filter requires a filter_name.');
+    return;
+  }
+  if (op.action === 'remove_reusable_filter') return;
   if (op.action === 'set_key_figure') {
     if (!op.key_figure) throw new Error('set_key_figure requires a key_figure.');
     if (usage === 'default') throw new Error('A key figure is restricted in the fixed filter only, not in the default values.');
@@ -1609,7 +1654,10 @@ export function checkFilterOperation(op: FilterOperation): void {
     return;
   }
   if (op.action !== 'set_values' && op.action !== 'set_variable') {
-    throw new Error(`Invalid action '${op.action}' (expected set_values, set_variable, set_key_figure, or remove).`);
+    throw new Error(
+      `Invalid action '${op.action}' (expected set_values, set_variable, set_key_figure, remove, ` +
+      `use_reusable_filter, or remove_reusable_filter).`
+    );
   }
   if (op.action === 'set_variable' && !op.variable_name) throw new Error('set_variable requires a variable_name.');
   if (op.action === 'set_values') {
@@ -1712,6 +1760,13 @@ export async function bwUpdateQueryFilter(
   }
   const variableIds = new Map([...resolvedVars].map(([name, v]) => [name, v.componentId] as const));
 
+  const reusableFilters = new Map<string, ReusableFilter>();
+  for (const op of ops) {
+    if (op.action !== 'use_reusable_filter') continue;
+    const name = op.filter_name!.trim().toUpperCase();
+    if (!reusableFilters.has(name)) reusableFilters.set(name, await readReusableFilter(client, name));
+  }
+
   // Hierarchy nodes are checked the way a member restriction checks them.
   const nodeChecks = ops
     .filter((op) => op.hierarchy && (op.values ?? []).length > 0)
@@ -1736,6 +1791,29 @@ export async function bwUpdateQueryFilter(
     for (const op of ops) {
       const usage: TokenUsage = op.usage === 'default' ? 'asStartValue' : 'asFilter';
       const list = usage === 'asFilter' ? 'filter' : 'default values';
+      if (op.action === 'use_reusable_filter' || op.action === 'remove_reusable_filter') {
+        const current = locateReusableFilter(doc);
+        const released = current ? variableIdsIn(doc.slice(current.start, current.end)) : [];
+        if (op.action === 'use_reusable_filter') {
+          const filter = reusableFilters.get(op.filter_name!.trim().toUpperCase())!;
+          const provider = mainComponentProviderName(doc);
+          if (filter.provider.toUpperCase() !== provider.toUpperCase()) {
+            throw new Error(
+              `Reusable filter '${filter.name}' is defined on '${filter.provider}', the query on '${provider}'. ` +
+              `A query uses a reusable filter of its own InfoProvider only.`
+            );
+          }
+          doc = useReusableFilter(doc, filter);
+          summary.push(`use reusable filter ${filter.name} (${filter.selections.map((s) => s.infoObject).join(', ') || 'no restriction'})`);
+        } else {
+          const keep = op.keep_restrictions !== false;
+          const removed = removeReusableFilter(doc, keep);
+          doc = removed.doc;
+          summary.push(`remove reusable filter ${removed.name}${keep ? ', restrictions kept in the query' : ''}`);
+        }
+        doc = dropUnreferencedVariables(doc, released);
+        continue;
+      }
       if (op.action === 'set_key_figure') {
         const kyf = op.key_figure!.toUpperCase();
         if (findKeyFigureStructure(doc)) {

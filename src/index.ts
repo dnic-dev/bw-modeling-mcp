@@ -3437,7 +3437,9 @@ const TOOL_DEFINITIONS = [
         'is restricted by single values with a comparison operator, intervals (via "high"), exclusions ' +
         '(via "exclude"), hierarchy nodes (via "hierarchy"), and variables — as the whole restriction, ' +
         'with an offset, next to fixed values, or as the bounds of an interval. Each operation replaces ' +
-        'one list (usage) of one characteristic. All operations are applied in a single save. ' +
+        'one list (usage) of one characteristic. A query can also use one reusable filter of its ' +
+        'InfoProvider (use_reusable_filter) next to restrictions of its own, and drop it again ' +
+        '(remove_reusable_filter). All operations are applied in a single save. ' +
         'All names must be technical names (e.g. "IOBJ_NAME", "QUERY_NAME", "VAR_NAME").',
       inputSchema: {
         type: 'object',
@@ -3458,14 +3460,30 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['set_values', 'set_variable', 'set_key_figure', 'remove'],
+                  enum: ['set_values', 'set_variable', 'set_key_figure', 'remove', 'use_reusable_filter', 'remove_reusable_filter'],
                   description:
                     'set_values: set the restriction of the characteristic from values, variables and/or ' +
                     'node_variable, replacing what the chosen list held for it. set_variable: restrict the ' +
                     'characteristic with one reusable variable (variable_name). set_key_figure: restrict the ' +
                     'whole query to one key figure (key_figure); only for a query without a key figure ' +
                     'structure. remove: clear the chosen list for the characteristic, or with ' +
-                    'infoobject "1KYFNM" the key figure restriction.',
+                    'infoobject "1KYFNM" the key figure restriction. use_reusable_filter: make the query ' +
+                    'use the reusable filter filter_name, in place of one it uses already; the filter must ' +
+                    'be defined on the InfoProvider of the query, its variables come along, and the ' +
+                    'restrictions of the query itself stay. remove_reusable_filter: take the reusable ' +
+                    'filter out of the query.',
+                },
+                filter_name: {
+                  type: 'string',
+                  description:
+                    'Technical name of the reusable filter (required for "use_reusable_filter", e.g. ' +
+                    '"FILTER_NAME"). Create one with bw_create_planning_filter.',
+                },
+                keep_restrictions: {
+                  type: 'boolean',
+                  description:
+                    'remove_reusable_filter: true (default) keeps the restrictions of the reusable filter ' +
+                    'as restrictions of the query itself, as the modeling tools do; false drops them.',
                 },
                 usage: {
                   type: 'string',
@@ -6687,8 +6705,8 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_get_planning_filter',
       description:
-        'Read a planning filter — the selection a planning sequence step or an input template works on. ' +
-        'Returns its aggregation level, InfoArea, package, the restriction per characteristic (fixed values, ' +
+        'Read a planning filter — the selection a planning sequence step or an input template works on — or ' +
+        'another reusable filter. Returns its provider, InfoArea, package, the restriction per characteristic (fixed values, ' +
         'ranges, exclusions) and the variables it uses with their type, processing and input settings. ' +
         'A sequence step names its filter (bw_get_planning_sequence).',
       inputSchema: {
@@ -6772,15 +6790,17 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_create_planning_filter',
       description:
-        'Create a planning filter on an aggregation level — the selection a planning sequence step or an input ' +
-        'template works on — with its restrictions in the same call: fixed values, ranges and exclusions per ' +
-        'characteristic, and characteristic variables. A variable is embedded in the filter as the modeling tools do. ' +
-        'Saved active; read it back with bw_get_planning_filter.',
+        'Create a reusable filter with its restrictions in the same call: fixed values, ranges and exclusions per ' +
+        'characteristic, and characteristic variables. On an aggregation level it is a planning filter — the ' +
+        'selection a planning sequence step or an input template works on; on any InfoProvider (infoprovider) it is ' +
+        'a filter the queries of that provider share (bw_update_query_filter, use_reusable_filter). A variable is ' +
+        'embedded in the filter as the modeling tools do. Saved active; read it back with bw_get_planning_filter.',
       inputSchema: {
         type: 'object',
         properties: {
           filter_name: { type: 'string', description: 'Technical name of the new filter (e.g. "OBJECT_NAME").' },
-          aggregation_level: { type: 'string', description: 'Aggregation level the filter is defined on (e.g. "OBJECT_NAME").' },
+          aggregation_level: { type: 'string', description: 'Aggregation level the filter is defined on (e.g. "OBJECT_NAME"). Either this or infoprovider.' },
+          infoprovider: { type: 'string', description: 'InfoProvider the filter is defined on when it is not an aggregation level (e.g. "PROVIDER_NAME").' },
           description: { type: 'string', description: 'Description of the filter.' },
           operations: {
             type: 'array',
@@ -6816,14 +6836,15 @@ const TOOL_DEFINITIONS = [
           package: { type: 'string', description: 'Package. Defaults to "$TMP".' },
           transport: { type: 'string', description: 'Transport request number. Required on systems with transport obligation.' },
         },
-        required: ['filter_name', 'aggregation_level', 'description'],
+        required: ['filter_name', 'description'],
       },
     },
     {
       name: 'bw_update_planning_filter',
       description:
-        'Change a planning filter: set the values or the variable of a characteristic (replacing its current ' +
-        'restriction), remove a restriction, or change the description. Restrictions not named stay as they are.',
+        'Change a planning filter or another reusable filter: set the values or the variable of a characteristic ' +
+        '(replacing its current restriction), remove a restriction, or change the description. Restrictions not ' +
+        'named stay as they are. A change BW reports as an error is taken back, so the filter stays as it was.',
       inputSchema: {
         type: 'object',
         properties: {

@@ -1596,7 +1596,7 @@ export async function bwGetPlanningFilter(
   }
   const lines = [
     `Planning Filter:   ${f['name']}${f['description'] ? ` — ${f['description']}` : ''}`,
-    `Aggregation Level: ${f['infoProvider'] || '(none)'}`,
+    `Provider:          ${f['infoProvider'] || '(none)'}`,
     `InfoArea:          ${f['infoArea'] || '(none)'}`,
     `Package:           ${f['package'] || '(none)'}`,
     `Changed:           ${f['changedAt'] || '—'}`,

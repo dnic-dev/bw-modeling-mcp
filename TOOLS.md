@@ -435,6 +435,8 @@ Edit the query layout — add/remove rows, columns, structures, and free charact
 ### `bw_update_query_filter`
 Edit the query filter — the fixed filter and the default values of a characteristic, and the key figure of a query without a key figure structure. `usage` selects the list an operation works on: `filter` (default) is the fixed filter, `default` the default values, which need the characteristic in the rows, columns or free characteristics. Each operation replaces that list for one characteristic and leaves the other list alone; `remove` clears it.
 
+`use_reusable_filter` makes the query use the reusable filter `filter_name`, in place of one it uses already. The filter must be defined on the InfoProvider of the query; its variables come along and the restrictions of the query itself stay. `remove_reusable_filter` takes it out again: by default its restrictions stay in the query as restrictions of the query's own, as the modeling tools do, and with `keep_restrictions: false` they go. `bw_get_query` shows the reusable filter and its restrictions in a section of their own.
+
 `set_values` builds the restriction from `values`, `variables` and `node_variable`, in any combination:
 
 - A value is a single value with an `operator` (`Equal`, `GreaterEqual`, `GreaterThan`, `LessEqual`, `LessThan`, `ContainsPattern`), an interval (`high`), or an exclusion (`exclude`). A pattern cannot be a default value. `value` is the external form the characteristic shows, `internal_value` the internal one where the two differ, for example a period.
@@ -581,7 +583,7 @@ Create a planning sequence with its steps in execution order: a planning functio
 Replace the steps of a planning sequence with the list given, in that order, and/or change its description. To add, remove or move one step, read the sequence with `bw_get_planning_sequence` and pass the whole new list.
 
 ### `bw_get_planning_filter` _(Read only)_
-Read a planning filter — the selection a planning sequence step or an input template works on: its aggregation level, the restriction per characteristic (fixed values, ranges, exclusions, variables) and the variables it uses with their type, processing and input settings. A sequence step names its filter. `format: "raw"` returns the unmodified XML.
+Read a planning filter — the selection a planning sequence step or an input template works on — or another reusable filter: its provider, the restriction per characteristic (fixed values, ranges, exclusions, variables) and the variables it uses with their type, processing and input settings. A sequence step names its filter. `format: "raw"` returns the unmodified XML.
 
 ### `bw_get_planning_function` _(Read only)_
 Read a Planning Function (PLSE) — a planning operation (formula/FOX, copy, delete, repost, distribution, currency translation, custom exit, …) tied to an aggregation level. Returns the function type, aggregation level, documentation, the characteristic usage list, and the full parameter tree; for FORMULA functions the FOX code is surfaced as source. The **block characteristics** are listed separately: every characteristic that is not to be changed. The function runs once per combination of their values, so records that differ in one of them never reach it in the same call — a custom exit that is meant to combine such records sees each of them alone. Table parameters show the key figure of each row next to the values. The answer ends with the **function type**: the class that runs it, whether it uses reference data and processes empty records, and every parameter the type takes with its InfoObject, default and whether variables are allowed — what a new function of that type can be given. `format: "raw"` returns the unmodified XML.
@@ -593,10 +595,10 @@ Change a Planning Function: the characteristic usage (`FIELDS_TO_BE_CHANGED`, `F
 Create a Planning Function of a given type (`0RSPL_FORMULA`, `0RSPL_COPY`, a custom type, …) on an aggregation level. The server sets up the parameters of the type and gives every characteristic the usage `NONE`; characteristic usage, conditions and parameter values can be passed in the same call and are applied right after. The InfoArea defaults to that of the aggregation level, the package to `$TMP`. Saved active.
 
 ### `bw_create_planning_filter`
-Create a planning filter on an aggregation level with its restrictions in the same call: fixed values, ranges and exclusions per characteristic, and characteristic variables, which are embedded in the filter as the modeling tools do. On a level over a CompositeProvider the bare characteristic name is accepted for the prefixed field, also for the characteristic of a variable.
+Create a reusable filter with its restrictions in the same call: fixed values, ranges and exclusions per characteristic, and characteristic variables, which are embedded in the filter as the modeling tools do. With `aggregation_level` it is a planning filter; with `infoprovider` it is a filter on any other InfoProvider that the queries of that provider share (`bw_update_query_filter`, `use_reusable_filter`). On a level over a CompositeProvider the bare characteristic name is accepted for the prefixed field, also for the characteristic of a variable.
 
 ### `bw_update_planning_filter`
-Change a planning filter: set the values or the variable of a characteristic, replacing its current restriction, remove a restriction, or change the description. Restrictions not named stay as they are; a variable no longer used is dropped from the filter.
+Change a planning filter or another reusable filter: set the values or the variable of a characteristic, replacing its current restriction, remove a restriction, or change the description. Restrictions not named stay as they are; a variable no longer used is dropped from the filter. A change BW reports as an error, such as a characteristic the provider does not have, is taken back, so the filter stays as it was.
 
 ---
 

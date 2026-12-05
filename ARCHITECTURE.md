@@ -351,6 +351,8 @@ src/
     │                     # bw_create_query — create empty or as a full copy (copy_from)
     ├── query_update.ts   # bw_update_query_layout, bw_update_query_filter,
     │                     # bw_update_query_key_figures, bw_update_query_settings
+    ├── query_reusable_filter.ts # the reusable filter a query uses: the filter as an element inside
+    │                     # the query's own filter, and the links from the query's selections to it
     ├── query_check.ts    # bw_check_query_component — consistency check of a query or reusable
     │                     # component, and the note about linked copies after a change
     ├── query_characteristic.ts # bw_update_query_characteristic — per-characteristic display and

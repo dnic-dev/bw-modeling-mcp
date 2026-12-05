@@ -809,10 +809,18 @@ export function renderVariablesAndFilter(q: Record<string, unknown>, lines: stri
     }
   }
 
-  const filter = q['filter'] as unknown[] ?? [];
-  if (filter.length > 0) {
+  const reusable = q['reusableFilter'] as { technicalName: string; description: string; filter: unknown[] } | undefined;
+  const sections: { title: string; filter: unknown[] }[] = [{ title: '── Filter ──', filter: q['filter'] as unknown[] ?? [] }];
+  if (reusable) {
+    sections.push({
+      title: `── Reusable filter ${reusable.technicalName}${reusable.description ? ` — ${reusable.description}` : ''} ──`,
+      filter: reusable.filter,
+    });
+  }
+  for (const { title, filter } of sections) {
+    if (filter.length === 0) continue;
     lines.push('');
-    lines.push('── Filter ──');
+    lines.push(title);
     for (const f of filter as Record<string, unknown>[]) {
       const fixed: string[] = [];
       const defaults: string[] = [];
@@ -1141,10 +1149,21 @@ export function parseQueryDocument(
   const filterSection = mainComp['Qry:filter'] as Record<string, unknown> | undefined;
   const selections = ensureArray(filterSection ? filterSection['Qry:selections'] : mainComp['Qry:selections']) as Record<string, unknown>[];
   const filter: Record<string, unknown>[] = [];
-  for (const sel of selections) {
+  // A reusable filter the query uses sits inside its filter; the query's own selection of each
+  // characteristic it restricts links to it and may carry no restriction of its own.
+  const reusableSection = filterSection?.['Qry:filter'] as Record<string, unknown> | undefined;
+  const reusableSelections = reusableSection ? (ensureArray(reusableSection['Qry:selections']) as Record<string, unknown>[]) : [];
+  const reusableItems: Record<string, unknown>[] = [];
+  const linksReusable = (sel: Record<string, unknown>) =>
+    (sel['Qry:defaultHint'] as Record<string, unknown> | undefined)?.['Qry:type'] === 'CINLink';
+  for (const [sel, into] of [
+    ...reusableSelections.map((r) => [r, reusableItems] as const),
+    ...selections.map((r) => [r, filter] as const),
+  ]) {
     const usageType = (sel['@_usageType'] as string) ?? '';
     const tokens = ensureArray(sel['Qry:tokens']) as Record<string, unknown>[];
     if (usageType === 'asStartValue' && tokens.length === 0) continue;
+    if (into === filter && tokens.length === 0 && linksReusable(sel)) continue;
 
     const infoObject = (sel['@_infoObject'] as string) ?? '';
     const localDim = sel['Qry:localDimension'] as Record<string, unknown> | undefined;
@@ -1229,8 +1248,15 @@ export function parseQueryDocument(
       item['variables'] = variableTokens;
     }
 
-    filter.push(item);
+    into.push(item);
   }
+  const reusableFilter = reusableSection
+    ? {
+      technicalName: (reusableSection['@_technicalName'] as string) ?? '',
+      description: ((reusableSection['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
+      filter: reusableItems,
+    }
+    : undefined;
 
   // Step 6: Parse layout
   const columnsRaw = ensureArray(mainComp['Qry:columns']) as Record<string, unknown>[];
@@ -1502,6 +1528,7 @@ export function parseQueryDocument(
     settings,
     variables,
     filter,
+    ...(reusableFilter ? { reusableFilter } : {}),
     columns,
     rows,
     freeCharacteristics,
