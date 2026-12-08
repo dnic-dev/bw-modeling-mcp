@@ -284,16 +284,20 @@ const MEASURE_PROPERTIES = {
     calculation: {
       description:
         'Local calculation, or false to restore the default: result_as, single_values_as, apply_to_result, ' +
-        'cumulation, with the values of bw_update_query_key_figures.',
+        'cumulation, aggr_direction, with the values of bw_update_query_key_figures.',
       properties: {
         result_as: { type: 'string' },
         single_values_as: { type: 'string' },
         apply_to_result: { type: 'boolean' },
         cumulation: { type: 'boolean' },
+        aggr_direction: { type: 'string', enum: ['blank', 'alongRows', 'alongColumns'] },
       },
     },
+    emphasize: { type: 'boolean', description: 'Highlight the values of the key figure.' },
     input_mode: { description: 'Input readiness in a planning query: "inputReady", "not", or false for the default.' },
-    disaggregation: { description: 'How an entered value is distributed: "copy", "no", or false for the default.' },
+    disaggregation: {
+      description: 'How an entered value is distributed: "copy", "no", "absolute", "delta", or false for the default.',
+    },
     currency_conversion: {
       description:
         'Currency translation, or false to remove it. type names a currency translation type usable on the ' +
@@ -425,6 +429,12 @@ const MEMBER_RESTRICTION_ITEM = {
       description:
         'Hierarchy node variable (type HierarchyNodes) on this characteristic (e.g. "VAR_NAME"); ' +
         'requires hierarchy. It is embedded in the query on save.',
+    },
+    constant_selection: {
+      type: 'boolean',
+      description:
+        'Constant selection on this characteristic only: the restriction on it ignores the filter and the ' +
+        'drill-down, while the other characteristics of the member follow them.',
     },
     variables: {
       type: 'array',
@@ -3962,7 +3972,7 @@ const TOOL_DEFINITIONS = [
                     '(fixed nodes and node variables) from from_hierarchy to to_hierarchy, in the whole ' +
                     'structure or, with a matcher, in one member. duplicate_member: copy a matched member with ' +
                     'everything nested under it and place the copy right after it; properties apply to the copy ' +
-                    '(e.g. a new description). set_structure_properties: set visibility and / or suppress_zeros of ' +
+                    '(e.g. a new description). set_structure_properties: set visibility, suppress_zeros and / or technical_name of ' +
                     'the addressed structure; for a referenced reusable structure these belong to that structure ' +
                     '(bw_update_structure). Members are matched at any depth, so a nested ' +
                     'child can be targeted too.',
@@ -3977,6 +3987,12 @@ const TOOL_DEFINITIONS = [
                 suppress_zeros: {
                   type: 'boolean',
                   description: '"set_structure_properties": whether the zero suppression of the query applies to the structure.',
+                },
+                technical_name: {
+                  type: 'string',
+                  description:
+                    '"set_structure_properties": technical name of the structure (e.g. "STRUCTURE_NAME"), under the ' +
+                    'rules of a member technical_name. Once set it can be changed but not removed.',
                 },
                 infoobject: {
                   type: 'string',
@@ -4022,7 +4038,9 @@ const TOOL_DEFINITIONS = [
                     'data COUNT, DELTA, NDIV0, NODIM, NOERR, FIX, DATE, TIME, CMR, SUMCT, SUMGT, SUMRT, SUMXT, SUMYT (1). ' +
                     'trig SIN, COS, TAN, SINH, COSH, TANH, ASIN, ACOS, ATAN (1). ' +
                     'boolean NOT (1); AND, OR, XOR and relational <, <=, <>, ==, >, >= (2); IF cond;true;false (3). ' +
-                    '(LEAF is not supported — BW needs a dedicated nullary token this tool does not emit.) ' +
+                    'LEAF (1): 1 for a single value, 0 for an aggregated value. SCAL, VECT (1, a constant only): the ' +
+                    'constant as a scalar that exists where the other operands do, or as a vector that exists like a ' +
+                    'posted key figure. ' +
                     'The infix/prefix XML encoding does not matter: BW stores formulas as an execution tree and normalizes ' +
                     'the display, so binary operators (%, **, MOD, relational, boolean) are accepted when emitted as prefix ' +
                     '— tested and confirmed. Only +,-,*,/ are emitted as XML infix.',
@@ -4066,13 +4084,42 @@ const TOOL_DEFINITIONS = [
                     },
                     disaggregation: {
                       description:
-                        'How an entered value is distributed: "copy", "no", "absolute", or false to restore ' +
-                        'the default.',
+                        'How an entered value is distributed: "copy", "no", "absolute", "delta" (only the ' +
+                        'difference to the previous value is distributed), or false to restore the default.',
                     },
                     disaggregation_reference: {
                       type: 'string',
                       description:
-                        'Reference member for disaggregation "absolute", by member id or description.',
+                        'Member whose values give the weights of the distribution, by member id or description; ' +
+                        'the member itself distributes by its own values. Without it the value is distributed ' +
+                        'equally. With disaggregation "absolute" or "delta" only.',
+                    },
+                    disaggregation_data_extension: {
+                      type: 'string',
+                      description:
+                        'Another member of the structure whose data decides which records the disaggregation ' +
+                        'creates, by member id or description. For an input-ready member with a disaggregation ' +
+                        'other than "no"; not together with a disaggregation_reference to another member.',
+                    },
+                    emphasize: { type: 'boolean', description: 'Highlight the values of the member.' },
+                    node_expanded: {
+                      type: 'boolean',
+                      description: 'Whether a member with child members starts expanded (true) or collapsed (false).',
+                    },
+                    technical_name: {
+                      description:
+                        'Technical name of the member (e.g. "MEMBER_NAME"): letters, digits, "_" and "/", at most ' +
+                        '30 characters, unique in the query. false removes it.',
+                    },
+                    calculation_priority: {
+                      type: 'integer',
+                      minimum: 0,
+                      maximum: 999,
+                      description:
+                        'Formula members only: priority of the formula in the symmetrical calculation mode of a ' +
+                        'planning query. A query is in that mode once an input-ready formula carries an inverse ' +
+                        'formula on itself (inverse with the formula as target, which can be given in the same ' +
+                        'operation); it is refused otherwise.',
                     },
                     constant_selection: {
                       type: 'boolean',
@@ -4117,12 +4164,15 @@ const TOOL_DEFINITIONS = [
                         'maximum, detValuesCounter, detValuesCounterNonEmpty, movingAverage, movingAverageNonEmpty ' +
                         '(read back as movingAverage), normalizeNGLR, normalizeOverall, normalizeUnrestOverall, ' +
                         'rankNumber, olympicRankNumber, hide. apply_to_result: use the calculated single values ' +
-                        'for the result (false is what the modeling tools write). cumulation: show values cumulated.',
+                        'for the result (false is what the modeling tools write). cumulation: show values cumulated. ' +
+                        'aggr_direction: direction of cumulation and of the single value calculations, blank ' +
+                        '(default), alongRows or alongColumns.',
                       properties: {
                         result_as: { type: 'string' },
                         single_values_as: { type: 'string' },
                         apply_to_result: { type: 'boolean' },
                         cumulation: { type: 'boolean' },
+                        aggr_direction: { type: 'string', enum: ['blank', 'alongRows', 'alongColumns'] },
                       },
                     },
                     formula_collision: {
@@ -4163,7 +4213,9 @@ const TOOL_DEFINITIONS = [
                       type: 'string',
                       description:
                         'Member an entered value is written back to, by member id or description — ' +
-                        'normally the plannable child of the formula.',
+                        'normally the plannable child of the formula. The backend wants one inverse formula per ' +
+                        'input-ready operand; add them one call entry at a time. The formula itself as target ' +
+                        'puts the query into symmetrical calculation mode.',
                     },
                     formula: {
                       type: 'object',

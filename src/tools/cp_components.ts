@@ -245,6 +245,15 @@ function measureSettings(mainComp: Record<string, unknown>, member: Record<strin
   const folder = mainComp['@_folder'];
   if (folder !== undefined && folder !== '') out['folder'] = String(folder);
   if (!member) return out;
+  const props = memberProperties(member);
+  // On a classic release the member of a reusable key figure repeats the component name here.
+  delete props['technical_name'];
+  if (Object.keys(props).length > 0) out['properties'] = props;
+  return out;
+}
+
+/** The display and planning settings of a member that differ from the default, in the names the write tools take. */
+function memberProperties(member: Record<string, unknown>, localMemberMap?: Map<string, string>): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   const own = (tag: string): Record<string, unknown> | undefined => {
     const el = member[`Qry:${tag}`];
@@ -258,6 +267,8 @@ function measureSettings(mainComp: Record<string, unknown>, member: Record<strin
   if (scaling !== undefined) props['scaling'] = Number(scaling);
   const sign = own('signInversion');
   if (sign && isTrue(sign['@_invert'])) props['sign_inversion'] = true;
+  const emphasize = own('emphasize');
+  if (emphasize && isTrue(emphasize['@_emphasize'])) props['emphasize'] = true;
   const hidden = own('hidden')?.['@_type'];
   if (hidden !== undefined) props['hidden'] = String(hidden);
   if (isTrue(member['@_constSelection'])) props['constant_selection'] = true;
@@ -267,17 +278,21 @@ function measureSettings(mainComp: Record<string, unknown>, member: Record<strin
     const target = conversion['@_target'];
     props[`${kind}_conversion`] = { type: String(conversion['@_type']), ...(target !== undefined && target !== '' ? { target: String(target) } : {}) };
   }
-  const planning = parseMemberPlanning(member);
+  const planning = parseMemberPlanning(member, localMemberMap);
   if (planning?.['inputMode'] !== undefined && planning['inputMode'] !== 'default') props['input_mode'] = planning['inputMode'];
   if (planning?.['disaggregation'] !== undefined && planning['disaggregation'] !== 'default') {
     props['disaggregation'] = planning['disaggregation'];
+    if (planning['disaggregationReference']) props['disaggregation_reference'] = planning['disaggregationReference'];
+    if (planning['disaggregationDataExtension']) props['disaggregation_data_extension'] = planning['disaggregationDataExtension'];
   }
+  const technicalName = member['Qry:mapName'];
+  if (technicalName !== undefined && technicalName !== '') props['technical_name'] = String(technicalName);
+  if (member['Qry:childMembers'] !== undefined) props['node_expanded'] = isTrue(member['Qry:nodeExpanded']);
   const calculation = parseMemberCalculation(member['Qry:calculation'] as Record<string, unknown> | undefined);
   if (calculation) props['calculation'] = calculation;
   const collision = member['@_formulaCollision'];
   if (collision !== undefined && collision !== 'none') props['formula_collision'] = String(collision);
-  if (Object.keys(props).length > 0) out['properties'] = props;
-  return out;
+  return props;
 }
 
 // ── bw_get_ckf ───────────────────────────────────────────────────────────────
@@ -477,7 +492,7 @@ function parseMember(
   } else {
     const groups = ensureArray(member['Qry:groups']) as Record<string, unknown>[];
     let referencedComponent: string | undefined;
-    const characteristicFilters: Array<{ infoObject: string; values: string[] }> = [];
+    const characteristicFilters: Array<{ infoObject: string; values: string[]; constant_selection?: boolean }> = [];
 
     for (const g of groups) {
       const infoObject = (g['@_infoObject'] as string) ?? '';
@@ -504,13 +519,18 @@ function parseMember(
             return (fv?.['@_internalValue'] as string) ?? (fv?.['Qry:value'] as string) ?? '';
           })
           .filter(Boolean);
-        if (values.length > 0) characteristicFilters.push({ infoObject, values });
+        if (values.length > 0) {
+          characteristicFilters.push({ infoObject, values, ...(isTrue(g['@_constantSelection']) ? { constant_selection: true } : {}) });
+        }
       }
     }
 
     if (referencedComponent !== undefined) result['referenced_component'] = referencedComponent;
     if (characteristicFilters.length > 0) result['characteristic_filters'] = characteristicFilters;
   }
+
+  const properties = memberProperties(member, localMemberMap);
+  if (Object.keys(properties).length > 0) result['properties'] = properties;
 
   const childMembersRaw = ensureArray(member['Qry:childMembers']) as Record<string, unknown>[];
   if (childMembersRaw.length > 0) {

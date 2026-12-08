@@ -1930,6 +1930,8 @@ export interface KeyFigureRestriction {
   hierarchy?: string;
   /** Hierarchy node variable restricting the characteristic (requires hierarchy). */
   node_variable?: string;
+  /** Constant selection on this characteristic only: the restriction ignores the filter and drill-down on it. */
+  constant_selection?: boolean;
 }
 
 export interface ExceptionAggregation {
@@ -1971,12 +1973,30 @@ export interface MemberProperties {
    */
   input_mode?: 'inputReady' | 'not' | false;
   /** Disaggregation of an entered value, or false to restore the default. */
-  disaggregation?: 'copy' | 'no' | 'absolute' | false;
+  disaggregation?: 'copy' | 'no' | 'absolute' | 'delta' | false;
   /**
-   * Reference member for disaggregation "absolute", by member id or description.
-   * Resolved against the document in the same save batch, like formula operands.
+   * Member whose values give the distribution weights of "absolute" and "delta", by member
+   * id or description; the member itself for a distribution by its own values. Without it the
+   * value is distributed equally. Resolved against the document in the same save batch.
    */
   disaggregation_reference?: string;
+  /**
+   * Another member of the structure whose data decides which records are created by the
+   * disaggregation, by member id or description.
+   */
+  disaggregation_data_extension?: string;
+  /** Highlight the member's values. */
+  emphasize?: boolean;
+  /** Whether a member with child members starts expanded. */
+  node_expanded?: boolean;
+  /** Technical name of the member (unique in the query), or false to remove it. */
+  technical_name?: string | false;
+  /**
+   * Formula members of a query in symmetrical calculation mode: priority of the formula (0-999).
+   * The mode is not a switch: the backend derives it from a formula that carries an inverse
+   * formula on itself and ignores the attribute it is sent.
+   */
+  calculation_priority?: number;
   /** Constant selection on the member itself (not on its individual restrictions). */
   constant_selection?: boolean;
   /** Scaling as a power of ten (0-9, 3 = thousands), or false to restore the default. */
@@ -2005,7 +2025,11 @@ export interface MemberCalculation {
   apply_to_result?: boolean;
   /** Show the values cumulated. */
   cumulation?: boolean;
+  /** Direction of cumulation and of single value calculations — one of AGGR_DIRECTIONS. */
+  aggr_direction?: string;
 }
+
+export const AGGR_DIRECTIONS = ['blank', 'alongRows', 'alongColumns'] as const;
 
 /**
  * Literals of the query model for "calculate results as" (STRMEM_LAGGR, domain RRLAGGR).
@@ -2032,9 +2056,10 @@ export const SINGLE_VALUES_AS_VALUES = [
 const MEMBER_PROPERTY_KEYS = [
   'decimals', 'hidden', 'sign_inversion', 'exception_aggregation', 'description', 'input_mode',
   'disaggregation', 'disaggregation_reference', 'constant_selection', 'scaling', 'calculation',
-  'currency_conversion', 'unit_conversion', 'formula_collision',
+  'currency_conversion', 'unit_conversion', 'formula_collision', 'disaggregation_data_extension',
+  'emphasize', 'node_expanded', 'technical_name', 'calculation_priority',
 ];
-const CALCULATION_KEYS = ['result_as', 'single_values_as', 'apply_to_result', 'cumulation'];
+const CALCULATION_KEYS = ['result_as', 'single_values_as', 'apply_to_result', 'cumulation', 'aggr_direction'];
 
 /**
  * Build the Qry:calculation element. Fields not given keep the member's current value,
@@ -2060,7 +2085,12 @@ function calculationEl(memberXml: string, calc: MemberCalculation | false): stri
   const attr = (name: string) => (explicit ? current.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] : undefined);
   const child = (name: string) =>
     explicit ? current.match(new RegExp(`<Qry:${name}>([^<]*)</Qry:${name}>`))?.[1] === 'true' : undefined;
-  const aggrDirection = explicit ? current.match(/<Qry:aggrDirection>[^<]*<\/Qry:aggrDirection>/)?.[0] ?? '' : '';
+  if (calc.aggr_direction !== undefined && !(AGGR_DIRECTIONS as readonly string[]).includes(calc.aggr_direction)) {
+    throw new Error(`calculation.aggr_direction must be one of ${AGGR_DIRECTIONS.join(', ')}.`);
+  }
+  const currentDirection = explicit ? current.match(/<Qry:aggrDirection>([^<]*)<\/Qry:aggrDirection>/)?.[1] : undefined;
+  const direction = calc.aggr_direction ?? currentDirection;
+  const aggrDirection = direction === undefined ? '' : `<Qry:aggrDirection>${direction}</Qry:aggrDirection>`;
 
   const singleValuesAs = calc.single_values_as ?? attr('singleValuesAs') ?? 'blank';
   const resultAs = calc.result_as ?? attr('resultAs') ?? 'blank';
@@ -2094,6 +2124,8 @@ export interface KeyFigureOperation {
   visibility?: string;
   /** set_structure_properties: whether zero suppression of the query applies to the structure. */
   suppress_zeros?: boolean;
+  /** set_structure_properties: technical name of the structure. */
+  technical_name?: string;
   /** Hierarchy whose node restrictions are moved (switch_hierarchy). */
   from_hierarchy?: string;
   /** Hierarchy the node restrictions are moved to (switch_hierarchy). */
@@ -2313,7 +2345,8 @@ function buildRestrictionGroup(r: KeyFigureRestriction, variables: RestrictionVa
     tokens.push(buildVariableToken(idOf(ref.name), 'asFilter', ref, variables.selectionTypes.get(ref.name.toUpperCase())));
   }
   if (r.node_variable) tokens.push(buildNodeVariableToken(idOf(r.node_variable), r.hierarchy!));
-  return `<Qry:groups infoObject="${iobj}">
+  const constant = r.constant_selection ? ' constantSelection="true"' : '';
+  return `<Qry:groups infoObject="${iobj}"${constant}>
     ${tokens.join('\n    ')}
   </Qry:groups>`;
 }
@@ -2772,6 +2805,7 @@ export function excAggEl(ea: ExceptionAggregation | false | undefined): string {
 const MEMBER_ELEMENT_ORDER = [
   'defaultHint',
   'description',
+  'mapName',
   'calculation',
   'emphasize',
   'nodeExpanded',
@@ -2840,7 +2874,7 @@ export function setMemberChildElement(memberXml: string, tag: string, newXml: st
 }
 
 const INPUT_MODES = ['inputReady', 'not'];
-const DISAGGREGATIONS = ['copy', 'no', 'absolute'];
+const DISAGGREGATIONS = ['copy', 'no', 'absolute', 'delta'];
 
 /**
  * Resolve a single reference that may be given as either a member id or a member
@@ -2886,19 +2920,43 @@ export function planningEl(memberXml: string, props: MemberProperties, doc: stri
     if (props.disaggregation === false) {
       disaggXml = '<Qry:disaggregation default="true"/>';
     } else if (DISAGGREGATIONS.includes(props.disaggregation)) {
-      let refAttr = '';
-      if (props.disaggregation_reference !== undefined) {
-        if (props.disaggregation !== 'absolute') {
-          throw new Error('disaggregation_reference is only meaningful with disaggregation "absolute".');
+      const ownId = memberXml.slice(0, memberXml.indexOf('>')).match(/\bid="([^"]*)"/)?.[1];
+      const ownDescription = memberIdentity(memberXml).description;
+      const resolve = (key: 'disaggregation_reference' | 'disaggregation_data_extension'): string | undefined => {
+        const ref = props[key];
+        if (ref === undefined) return undefined;
+        if (key === 'disaggregation_reference' && props.disaggregation !== 'absolute' && props.disaggregation !== 'delta') {
+          throw new Error('disaggregation_reference is only meaningful with disaggregation "absolute" or "delta".');
         }
-        refAttr = ` reference="${resolveMemberReference(doc, props.disaggregation_reference, 'disaggregation_reference')}"`;
+        if (props.disaggregation === 'no') throw new Error(`${key} needs a disaggregation other than "no".`);
+        // A member being added is not in the document yet, so a reference to itself is settled here.
+        if (ownId !== undefined && (ref === ownId || ref === ownDescription)) return ownId;
+        return resolveMemberReference(doc, ref, key);
+      };
+      const reference = resolve('disaggregation_reference');
+      const dataExtension = resolve('disaggregation_data_extension');
+      if (dataExtension !== undefined) {
+        if (dataExtension === ownId) {
+          throw new Error('disaggregation_data_extension must name another member of the structure.');
+        }
+        if (reference !== undefined && reference !== ownId) {
+          throw new Error(
+            'disaggregation_data_extension cannot be combined with a disaggregation_reference to another member: ' +
+              'the backend then replaces the reference by the member itself.'
+          );
+        }
+        if (!/<Qry:inputMode\b[^>]*\btype="inputReady"/.test(inputModeXml)) {
+          throw new Error('disaggregation_data_extension applies to an input-ready member (input_mode "inputReady").');
+        }
       }
-      disaggXml = `<Qry:disaggregation default="false" type="${props.disaggregation}"${refAttr}/>`;
+      const refAttr = reference === undefined ? '' : ` reference="${reference}"`;
+      const dataAttr = dataExtension === undefined ? '' : ` dataReference="${dataExtension}"`;
+      disaggXml = `<Qry:disaggregation default="false" type="${props.disaggregation}"${refAttr}${dataAttr}/>`;
     } else {
       throw new Error(`disaggregation must be one of ${DISAGGREGATIONS.join(', ')}, or false.`);
     }
-  } else if (props.disaggregation_reference !== undefined) {
-    throw new Error('disaggregation_reference requires disaggregation to be set as well.');
+  } else if (props.disaggregation_reference !== undefined || props.disaggregation_data_extension !== undefined) {
+    throw new Error('disaggregation_reference and disaggregation_data_extension require disaggregation to be set as well.');
   }
 
   return `<Qry:planning>${inputModeXml}${disaggXml}</Qry:planning>`;
@@ -2992,7 +3050,8 @@ export function applyMemberProperties(memberXml: string, props: MemberProperties
   if (
     props.input_mode !== undefined ||
     props.disaggregation !== undefined ||
-    props.disaggregation_reference !== undefined
+    props.disaggregation_reference !== undefined ||
+    props.disaggregation_data_extension !== undefined
   ) {
     out = setMemberChildElement(out, 'planning', planningEl(out, props, doc));
   }
@@ -3006,7 +3065,63 @@ export function applyMemberProperties(memberXml: string, props: MemberProperties
     if (isSelectionMember(out)) throw new Error('formula_collision applies to a formula member only.');
     out = setMemberAttribute(out, 'formulaCollision', props.formula_collision);
   }
+  if (props.emphasize !== undefined) {
+    out = setMemberChildElement(out, 'emphasize', `<Qry:emphasize default="false" emphasize="${props.emphasize ? 'true' : 'false'}"/>`);
+  }
+  if (props.node_expanded !== undefined) {
+    if (out.indexOf('<Qry:childMembers', out.indexOf('>')) < 0) {
+      throw new Error('node_expanded applies to a member that has child members.');
+    }
+    out = setMemberAttribute(out, 'drillStateExec', props.node_expanded ? 'NodeExpanded' : 'NodeCollapsed');
+    out = setMemberChildElement(out, 'nodeExpanded', `<Qry:nodeExpanded>${props.node_expanded ? 'true' : 'false'}</Qry:nodeExpanded>`);
+  }
+  if (props.technical_name !== undefined) {
+    out = setMemberTechnicalName(out, props.technical_name, doc);
+  }
+  if (props.calculation_priority !== undefined) {
+    if (!Number.isInteger(props.calculation_priority) || props.calculation_priority < 0 || props.calculation_priority > 999) {
+      throw new Error('calculation_priority must be an integer between 0 and 999.');
+    }
+    if (isSelectionMember(out)) throw new Error('calculation_priority applies to a formula member only.');
+    // The mode is derived on save, so a formula that gets its inverse on itself in this call counts too.
+    const ownId = out.slice(0, out.indexOf('>')).match(/\bid="([^"]*)"/)?.[1] ?? '';
+    const inverseOnItself = new RegExp(`<Qry:childFormulas\\b[^>]*\\bmember="${escapeRegex(ownId)}"`).test(out);
+    if (!inverseOnItself && !/<Qry:planning\b[^>]*\ssymmetrical="true"/.test(doc)) {
+      throw new Error(
+        'calculation_priority takes effect in the symmetrical calculation mode of a query only. The backend ' +
+          'derives that mode from an input-ready formula with an inverse formula on itself (inverse.target = the formula).'
+      );
+    }
+    out = setMemberAttribute(out, 'calcNote', String(props.calculation_priority));
+  }
   return out;
+}
+
+/**
+ * Technical names follow the rule of the modeling tools (upper case letters, digits,
+ * underscore and slash, at most 30 characters). The backend cuts a longer name off and
+ * stores any character, and it saves a name used twice with a message only.
+ */
+export function normalizeMemberTechnicalName(raw: string): string {
+  const name = raw.trim().toUpperCase();
+  if (!/^[A-Z0-9_/]{1,30}$/.test(name)) {
+    throw new Error(`technical_name '${raw}' must consist of letters, digits, "_" and "/" and have at most 30 characters.`);
+  }
+  return name;
+}
+
+function setMemberTechnicalName(memberXml: string, technicalName: string | false, doc: string): string {
+  const ownEnd = memberOwnContentEnd(memberXml);
+  const own = memberXml.slice(0, ownEnd);
+  const existing = /\s*<Qry:mapName>([^<]*)<\/Qry:mapName>/.exec(own);
+  if (technicalName === false || technicalName === '') {
+    return existing ? own.slice(0, existing.index) + own.slice(existing.index + existing[0].length) + memberXml.slice(ownEnd) : memberXml;
+  }
+  const name = normalizeMemberTechnicalName(technicalName);
+  if (existing?.[1] !== name && doc.includes(`<Qry:mapName>${name}</Qry:mapName>`)) {
+    throw new Error(`technical_name '${name}' is already used in this component; technical names are unique.`);
+  }
+  return setMemberChildElement(memberXml, 'mapName', `<Qry:mapName>${name}</Qry:mapName>`);
 }
 
 export interface MatchedMember {
@@ -3118,6 +3233,11 @@ export interface StructureSettings {
   visibility?: string;
   /** Whether zero suppression of the query applies to this structure. */
   suppress_zeros?: boolean;
+  /**
+   * Technical name of a structure local to a query. It can be changed but not removed: the
+   * backend keeps the name it has when the element is sent empty or left out.
+   */
+  technical_name?: string;
 }
 
 /**
@@ -3146,6 +3266,16 @@ export function applyStructureSettings(element: string, settings: StructureSetti
     const el = `<Qry:visibility>${literal}</Qry:visibility>`;
     if (/<Qry:visibility>[^<]*<\/Qry:visibility>/.test(rest)) rest = rest.replace(/<Qry:visibility>[^<]*<\/Qry:visibility>/, el);
     else if (/<Qry:visibility\/>/.test(rest)) rest = rest.replace(/<Qry:visibility\/>/, el);
+    else insertOwn(el);
+  }
+  if (settings.technical_name !== undefined) {
+    const existing = /<Qry:mapName>[^<]*<\/Qry:mapName>/.exec(rest.slice(0, Math.max(0, rest.search(/<Qry:members\b/)) || rest.length));
+    if (typeof settings.technical_name !== 'string') {
+      throw new Error('technical_name of a structure must be a name: once set it can be changed, not removed.');
+    }
+    const el = `<Qry:mapName>${normalizeMemberTechnicalName(settings.technical_name)}</Qry:mapName>`;
+    if (existing) rest = rest.slice(0, existing.index) + el + rest.slice(existing.index + existing[0].length);
+    else if (/<Qry:visibility\b/.test(rest)) rest = rest.replace(/<Qry:visibility\b/, `${el}<Qry:visibility`);
     else insertOwn(el);
   }
   return open + rest;
@@ -3359,7 +3489,7 @@ export const FORMULA_OPERATOR_ARITY: Record<string, [number, number]> = {
   '%CT': [1, 1], '%GT': [1, 1], '%RT': [1, 1], '%XT': [1, 1], '%YT': [1, 1],
   // data functions
   COUNT: [1, 1], DELTA: [1, 1], NDIV0: [1, 1], NODIM: [1, 1], NOERR: [1, 1], FIX: [1, 1],
-  DATE: [1, 1], TIME: [1, 1], CMR: [1, 1],
+  DATE: [1, 1], TIME: [1, 1], CMR: [1, 1], LEAF: [1, 1], SCAL: [1, 1], VECT: [1, 1],
   SUMCT: [1, 1], SUMGT: [1, 1], SUMRT: [1, 1], SUMXT: [1, 1], SUMYT: [1, 1],
   // trigonometric (unary)
   SIN: [1, 1], COS: [1, 1], TAN: [1, 1], SINH: [1, 1], COSH: [1, 1], TANH: [1, 1],
@@ -3369,6 +3499,8 @@ export const FORMULA_OPERATOR_ARITY: Record<string, [number, number]> = {
   '<': [2, 2], '<=': [2, 2], '<>': [2, 2], '==': [2, 2], '>': [2, 2], '>=': [2, 2], '=': [2, 2],
   IF: [3, 3],
 };
+
+const CONSTANT_ONLY_OPERATORS = ['SCAL', 'VECT'];
 
 /** Technical names (uppercased, deduplicated) of every variable operand in a formula tree. */
 export function collectFormulaVariables(node: FormulaNode | undefined, into: Set<string> = new Set()): Set<string> {
@@ -3430,16 +3562,6 @@ export function renderFormulaNode(
     const rawCode = String(node['code'] ?? '');
     if (!rawCode) throw new Error('Formula operator node requires a code.');
     const code = rawCode.toUpperCase();
-    if (code === 'LEAF') {
-      // BW encodes LEAF as a dedicated nullary token, not a prefix operator. Emitting it
-      // as a zero-child prefix operator makes the generator report the calculation function
-      // as blank ("Berechnungsfunktion nicht unterstützt", HTTP 500) and saves the query
-      // inconsistent. Reject client-side until a dedicated LEAF token is implemented.
-      throw new Error(
-        "Formula operator 'LEAF' is not supported by add_formula: BW requires a dedicated " +
-        'nullary token encoding, and a zero-operand prefix operator is rejected by the query generator.'
-      );
-    }
     const operands = Array.isArray(node['operands']) ? (node['operands'] as FormulaNode[]) : [];
     const arity = FORMULA_OPERATOR_ARITY[code];
     if (arity) {
@@ -3452,6 +3574,10 @@ export function renderFormulaNode(
       }
     } else if (operands.length === 0) {
       throw new Error(`Formula operator '${code}' requires at least one operand.`);
+    }
+    // The query generator refuses any other operand, and the query is saved inconsistent all the same.
+    if (CONSTANT_ONLY_OPERATORS.includes(code) && operands[0]?.['type'] !== 'constant') {
+      throw new Error(`Formula operator '${code}' takes a constant as its operand.`);
     }
     const xsiType = ['+', '-', '*', '/'].includes(code) ? 'Qry:FormulaInfixOperator' : 'Qry:FormulaPrefixOperator';
     const children = operands.map((o) => renderFormulaNode(o, doc, 'Qry:childToken', operand, kind)).join('');
@@ -3623,7 +3749,8 @@ function withInverseFormula(memberXml: string, inverseXml: string, targetId: str
   const innerStart = memberXml.indexOf('>') + 1;
   const inner = memberXml.slice(innerStart, memberXml.length - closeTag.length);
   const existing = findDirectMemberElements(inner).find(
-    (c) => c.tag === 'childFormulas' && new RegExp(`\\bmember="${escapeRegex(targetId)}"`).test(c.full)
+    // The opening tag only: the body of another inverse formula refers to the formula by the same attribute.
+    (c) => c.tag === 'childFormulas' && new RegExp(`\\bmember="${escapeRegex(targetId)}"`).test(c.full.slice(0, c.full.indexOf('>')))
   );
   if (existing) {
     return (
@@ -3640,9 +3767,11 @@ function withInverseFormula(memberXml: string, inverseXml: string, targetId: str
  * with the resolved target id so an existing inverse for that target is replaced
  * rather than duplicated.
  */
-function inverseFor(doc: string, inverse: InverseFormula, formulaMemberId: string): [string, string] {
+function inverseFor(doc: string, inverse: InverseFormula, formulaMemberId: string, formulaDescription?: string): [string, string] {
   if (!inverse.target) throw new Error('inverse requires a target member.');
-  const targetId = resolveMemberReference(doc, inverse.target, 'inverse target');
+  // A formula being added is not in the document yet, so an inverse on itself is settled here.
+  const onItself = inverse.target === formulaMemberId || inverse.target === formulaDescription;
+  const targetId = onItself ? formulaMemberId : resolveMemberReference(doc, inverse.target, 'inverse target');
   const body = inverse.formula
     ? renderFormulaNode(inverse.formula, doc, 'Qry:formulaToken')
     : memberOperandToken(formulaMemberId, 'Qry:formulaToken');
@@ -4027,10 +4156,14 @@ export async function bwUpdateQueryKeyFigures(
       continue;
     }
     if (op.action === 'set_structure_properties') {
-      if (op.visibility === undefined && op.suppress_zeros === undefined) {
-        throw new Error('set_structure_properties requires visibility or suppress_zeros.');
+      if (op.visibility === undefined && op.suppress_zeros === undefined && op.technical_name === undefined) {
+        throw new Error('set_structure_properties requires visibility, suppress_zeros or technical_name.');
       }
-      applyStructureSettings('<Qry:rows></Qry:rows>', { visibility: op.visibility, suppress_zeros: op.suppress_zeros });
+      applyStructureSettings('<Qry:rows></Qry:rows>', {
+        visibility: op.visibility,
+        suppress_zeros: op.suppress_zeros,
+        technical_name: op.technical_name,
+      });
       continue;
     }
     if (op.action === 'switch_hierarchy') {
@@ -4179,10 +4312,11 @@ export async function bwUpdateQueryKeyFigures(
         if (op.exception_aggregation !== undefined) {
           memberXml = setMemberChildElement(memberXml, 'exceptionAggregation', excAggEl(op.exception_aggregation));
         }
-        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         if (op.inverse) {
-          memberXml = withInverseFormula(memberXml, ...inverseFor(doc, op.inverse, vid));
+          // The new member is appended so that the inverse formula gets an id of its own.
+          memberXml = withInverseFormula(memberXml, ...inverseFor(doc + memberXml, op.inverse, vid, op.description));
         }
+        if (op.properties) memberXml = applyMemberProperties(memberXml, op.properties, doc, conversions.elements);
         doc =
           kind === 'characteristics'
             ? insertCharacteristicMember(doc, memberXml, op.position, 'add_formula')
@@ -4218,10 +4352,8 @@ export async function bwUpdateQueryKeyFigures(
           'set_member_properties',
           kind
         );
-        let updated = op.properties ? applyMemberProperties(member.full, op.properties, doc, conversions.elements) : member.full;
-        if (op.inverse) {
-          updated = withInverseFormula(updated, ...inverseFor(doc, op.inverse, member.id));
-        }
+        let updated = op.inverse ? withInverseFormula(member.full, ...inverseFor(doc, op.inverse, member.id)) : member.full;
+        if (op.properties) updated = applyMemberProperties(updated, op.properties, doc, conversions.elements);
         const label = `member ${member.id}${member.description ? ` (${member.description})` : ''}`;
         if (op.parent !== undefined || op.position !== undefined) {
           // Moving means removing the member first so the re-insert offsets are
@@ -4319,7 +4451,18 @@ export async function bwUpdateQueryKeyFigures(
               'structure (bw_update_structure) and apply to every query using it.'
           );
         }
-        const updated = applyStructureSettings(cd.element, { visibility: op.visibility, suppress_zeros: op.suppress_zeros });
+        if (op.technical_name !== undefined) {
+          const name = normalizeMemberTechnicalName(op.technical_name);
+          const own = cd.element.slice(0, Math.max(0, cd.element.search(/<Qry:members\b/)) || cd.element.length);
+          if (!own.includes(`<Qry:mapName>${name}</Qry:mapName>`) && doc.includes(`<Qry:mapName>${name}</Qry:mapName>`)) {
+            throw new Error(`technical_name '${name}' is already used in this query; technical names are unique.`);
+          }
+        }
+        const updated = applyStructureSettings(cd.element, {
+          visibility: op.visibility,
+          suppress_zeros: op.suppress_zeros,
+          technical_name: op.technical_name,
+        });
         doc = doc.slice(0, cd.start) + updated + doc.slice(cd.end);
         summary.push(`set display settings of the ${label} structure`);
       } else if (op.action === 'switch_hierarchy') {

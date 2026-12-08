@@ -1030,6 +1030,10 @@ const MEASURE_PROPERTIES_REFUSED: Record<string, string> = {
   description: 'pass description on the tool itself',
   disaggregation_reference: 'a reusable key figure has no other member to refer to',
   formula_collision: 'it takes effect between the two structures of a query and is set on the member there',
+  disaggregation_data_extension: 'a reusable key figure has no other member to refer to',
+  node_expanded: 'a reusable key figure has no child members',
+  technical_name: 'its technical name is the name of the component',
+  calculation_priority: 'it takes effect in the symmetrical calculation mode of a query and is set on the member there',
 };
 
 export function hasMeasureSettings(settings: MeasureSettings): boolean {

@@ -420,6 +420,8 @@ export function parseMemberPlanning(
   };
   const disaggRef = disaggNode?.['@_reference'] as string | undefined;
   if (disaggRef) planning['disaggregationReference'] = localMemberMap?.get(disaggRef) ?? disaggRef;
+  const dataRef = disaggNode?.['@_dataReference'] as string | undefined;
+  if (dataRef) planning['disaggregationDataExtension'] = localMemberMap?.get(dataRef) ?? dataRef;
   return planning;
 }
 
@@ -462,6 +464,13 @@ function parseMemberRecursive(
   if (!isDefaultSetting(decimalsNode)) result['decimals'] = Number(decimalsNode!['@_number']);
   const collision = member['@_formulaCollision'];
   if (collision !== undefined && collision !== 'none') result['formula_collision'] = String(collision);
+  const isTrue = (v: unknown) => v === true || v === 'true';
+  if (member['Qry:mapName'] !== undefined && member['Qry:mapName'] !== '') result['technical_name'] = String(member['Qry:mapName']);
+  const emphasizeNode = member['Qry:emphasize'] as Record<string, unknown> | undefined;
+  if (!isDefaultSetting(emphasizeNode)) result['emphasize'] = isTrue(emphasizeNode!['@_emphasize']);
+  if (member['Qry:childMembers'] !== undefined) result['node_expanded'] = isTrue(member['Qry:nodeExpanded']);
+  const calcNote = member['@_calcNote'];
+  if (calcNote !== undefined && calcNote !== '') result['calculation_priority'] = Number(calcNote);
   const signInversionNode = member['Qry:signInversion'] as Record<string, unknown> | undefined;
   if (!isDefaultSetting(signInversionNode)) {
     result['signInversion'] = signInversionNode!['@_invert'] === 'true' || signInversionNode!['@_invert'] === true;
@@ -545,7 +554,7 @@ function parseDimElement(
     const members = membersRaw.map((m) => parseMemberRecursive(m, variableMap, ckfMap, rkfMap, localMemberMap));
     return {
       type: 'CustomDimension',
-      technicalName: (elem['@_technicalName'] as string) ?? '',
+      technicalName: (elem['@_technicalName'] as string) ?? (elem['Qry:mapName'] !== undefined ? String(elem['Qry:mapName']) : ''),
       description: ((elem['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
       reusable: elem['@_reusable'] === 'true' || elem['@_reusable'] === true,
       suppressZeros: elem['@_suppressZeros'] === 'true' || elem['@_suppressZeros'] === true,
@@ -700,6 +709,7 @@ export function formatMemberSelection(selections: Record<string, unknown>[]): st
   const restrictions: string[] = [];
   for (const g of selections) {
     const iobj = String(g['infoObject'] ?? '');
+    if (g['constantSelection'] === true && iobj !== '1KYFNM') restrictions.push(`${iobj} constant selection`);
     for (const t of (g['tokens'] as Record<string, unknown>[] | undefined) ?? []) {
       if (t['tokenType'] === 'SelectionTokenForComponent') {
         measures.push(`${t['componentType']} ${t['componentTechnicalName']}`);
@@ -752,8 +762,13 @@ function renderMemberLines(members: unknown[], indent: string, lines: string[]):
     if (planning && planning['inputMode'] !== 'default') flags.push(`inputMode=${planning['inputMode']}`);
     if (planning && planning['disaggregation'] !== 'default') {
       const ref = planning['disaggregationReference'];
-      flags.push(`disaggregation=${planning['disaggregation']}${ref ? ` → ${ref}` : ''}`);
+      const data = planning['disaggregationDataExtension'];
+      flags.push(`disaggregation=${planning['disaggregation']}${ref ? ` → ${ref}` : ''}${data ? ` (data extension ${data})` : ''}`);
     }
+    if (m['technical_name']) flags.push(`technicalName=${m['technical_name']}`);
+    if (m['emphasize'] === true) flags.push('emphasized');
+    if (m['node_expanded'] === false) flags.push('collapsed');
+    if (m['calculation_priority'] !== undefined) flags.push(`priority=${m['calculation_priority']}`);
     if (m['decimals'] !== undefined) flags.push(`decimals=${m['decimals']}`);
     if (m['formula_collision']) flags.push(`formula collision=${m['formula_collision']}`);
     const scaling = m['scaling'] as Record<string, unknown> | undefined;
@@ -764,6 +779,7 @@ function renderMemberLines(members: unknown[], indent: string, lines: string[]):
       if (calc['single_values_as'] !== 'blank') flags.push(`singleValuesAs=${calc['single_values_as']}`);
       flags.push(`applyToResult=${calc['apply_to_result']}`);
       if (calc['cumulation']) flags.push('cumulated');
+      if (calc['aggr_direction'] && calc['aggr_direction'] !== 'blank') flags.push(`direction=${calc['aggr_direction']}`);
     }
     for (const kind of ['currency', 'unit'] as const) {
       const conv = m[`${kind}_conversion`] as Record<string, unknown> | undefined;
