@@ -15,7 +15,26 @@ import {
   RestrictionVariables,
   FormulaNode,
   KeyFigureRestriction,
+  MemberProperties,
+  applyMemberProperties,
+  queryProviderName,
 } from './query_update.js';
+import {
+  conversionVariableIds,
+  dropUnusedConversionVariables,
+  prepareConversions,
+  PreparedConversions,
+} from './query_conversion.js';
+import {
+  PRIORITY_GROUPS,
+  PRIORITY_PROPERTIES,
+  PriorityGroup,
+  raisePriority,
+  readPriorities,
+  reconcilePriorities,
+  resetPrioritizedProperty,
+  writePriorities,
+} from './query_priorities.js';
 
 /**
  * bw_update_query_cells — cell definitions of a BW Query.
@@ -28,7 +47,8 @@ import {
  *
  *   ReferenceCell  a grid cell that makes the value of an intersection addressable
  *   FormulaCell    a grid or help cell that computes its value
- *   SelectionCell  a help cell with its own key figure and restrictions
+ *   SelectionCell  a grid or help cell with its own key figure and restrictions; on an
+ *                  intersection it replaces what the two members select
  *
  * A cell formula references other cells only, always as FormulaMemberOperand with
  * operandType="Member" and the cell id. The value of an intersection enters a
@@ -37,13 +57,16 @@ import {
  *
  * Written through the shared full-document save in query_update.ts. Wire form from
  * a modeling-tools trace: help cells precede grid cells, both follow the axes and
- * precede Qry:runtimeProperties; a cell given explicit decimals or scaling is also
- * listed in the matching Qry:priorities list, which decides that the cell's setting
- * wins over the settings of the two members it sits on.
+ * precede Qry:runtimeProperties. A cell is a member in the query model and takes the
+ * display, calculation and planning properties of one; a property set on it moves the
+ * cell to the top of the matching Qry:priorities list (query_priorities.ts), which is
+ * what makes the cell's setting win over the settings of the two members it sits on.
  */
 
 export interface CellOperation {
-  action: 'add_reference_cell' | 'add_formula_cell' | 'add_help_cell' | 'update_cell' | 'remove_cell';
+  action:
+    | 'add_reference_cell' | 'add_formula_cell' | 'add_selection_cell' | 'add_help_cell'
+    | 'update_cell' | 'duplicate_cell' | 'remove_cell' | 'prioritize';
   /** Member of one structure, by id or description (grid cells). */
   row_member?: string;
   /** Member of the other structure, by id or description (grid cells). */
@@ -57,6 +80,21 @@ export interface CellOperation {
   restrictions?: KeyFigureRestriction[];
   decimals?: number | false;
   scaling?: number | false;
+  /** Display, calculation and planning properties, as on a structure member. */
+  properties?: MemberProperties;
+  /** duplicate_cell: the intersection the copy goes to. */
+  to_row_member?: string;
+  to_column_member?: string;
+  /** duplicate_cell: the copy becomes a help cell. */
+  as_help_cell?: boolean;
+  /** prioritize: structure members, by id or description. */
+  members?: string[];
+  /** prioritize: cells, by id or description. */
+  cells?: string[];
+  /** prioritize: the property whose list is changed; all lists without it. */
+  property?: string;
+  /** prioritize with members: set the property of the cells on those members back to the default. */
+  reset_cells?: boolean;
 }
 
 export interface UpdateQueryCellsArgs {
@@ -262,27 +300,40 @@ function buildFormulaCell(
 </Qry:${kind}>`;
 }
 
-function buildSelectionHelpCell(vid: string, description: string, keyFigure: string, restrictionGroups: string): string {
+function keyFigureGroup(keyFigure: string, description: string | undefined): string {
   const kyf = escapeXml(keyFigure.toUpperCase());
-  const descEsc = escapeXml(description);
-  return `<Qry:helpCells xsi:type="Qry:SelectionCell" id="${vid}">
-  ${descEl(description)}
-  <Qry:defaultHint>
-    <Qry:type>InfoObject</Qry:type>
-    <Qry:value>${kyf}</Qry:value>
-  </Qry:defaultHint>
-  ${DISPLAY_DEFAULTS}
-  <Qry:currencyConversion/>
-  <Qry:unitConversion/>
-  <Qry:groups description="Key Figures" infoObject="1KYFNM">
-    <Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="keyFigure" fromValueDesc="${descEsc}" operator="Equal">
+  const desc = description ? ` fromValueDesc="${escapeXml(description)}"` : '';
+  return `<Qry:groups description="Key Figures" infoObject="1KYFNM">
+    <Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="keyFigure"${desc} operator="Equal">
       <Qry:fromValue>
         <Qry:type>Value</Qry:type>
         <Qry:value>${kyf}</Qry:value>
       </Qry:fromValue>
     </Qry:tokens>
-  </Qry:groups>
-${restrictionGroups}</Qry:helpCells>`;
+  </Qry:groups>`;
+}
+
+function buildSelectionCell(
+  kind: 'gridCells' | 'helpCells',
+  vid: string,
+  hint: string,
+  description: string | undefined,
+  keyFigure: string,
+  restrictionGroups: string,
+  coords?: { coord1: string; coord2: string }
+): string {
+  return `<Qry:${kind} xsi:type="Qry:SelectionCell" id="${vid}">
+  ${descEl(description)}
+  ${hint}
+  ${DISPLAY_DEFAULTS}
+  <Qry:currencyConversion/>
+  <Qry:unitConversion/>
+  ${keyFigureGroup(keyFigure, description)}
+${restrictionGroups}${coords ? coordsEl(coords.coord1, coords.coord2).replace(/^\n/, '') + '\n' : ''}</Qry:${kind}>`;
+}
+
+function infoObjectHint(keyFigure: string): string {
+  return `<Qry:defaultHint>\n    <Qry:type>InfoObject</Qry:type>\n    <Qry:value>${escapeXml(keyFigure.toUpperCase())}</Qry:value>\n  </Qry:defaultHint>`;
 }
 
 /**
@@ -322,96 +373,167 @@ function setCellChild(cellXml: string, tag: string, newXml: string): string {
   throw new Error(`Cell has no Qry:${tag} element to set.`);
 }
 
-const PRIORITIES_RE = /<Qry:priorities\s*\/>|<Qry:priorities>[\s\S]*?<\/Qry:priorities>/;
+const GROUPS_RE = /\s*<Qry:groups\b[^>]*?(\/>|>[\s\S]*?<\/Qry:groups>)/g;
 
-function listRe(list: string): RegExp {
-  return new RegExp(`<Qry:${list}\\s*\\/>|<Qry:${list}>[\\s\\S]*?<\\/Qry:${list}>`);
-}
-
-/**
- * Add or drop the cell's entry in one priorities list (scaling / decimals). The block
- * and the list are created when missing: a query the server has saved without any
- * priority carries no block at all, and the entry is what lets the cell's own setting
- * win over the settings of the members it sits on.
- */
-function setPriority(doc: string, list: 'scaling' | 'decimals', cellId: string, present: boolean): string {
-  const region = locateMainComponentRegion(doc, 'priorities');
-  let sub = doc.slice(region.start, region.end);
-  let pm = sub.match(PRIORITIES_RE);
-  if (!pm || pm.index === undefined) {
-    if (!present) return doc;
-    const filterIdx = sub.indexOf('<Qry:filter');
-    if (filterIdx < 0) throw new Error('Could not locate the query filter to place the priorities before.');
-    sub = sub.slice(0, filterIdx) + '<Qry:priorities/>\n    ' + sub.slice(filterIdx);
-    pm = sub.match(PRIORITIES_RE)!;
+/** Replace the key figure and/or the restrictions of a selection cell; what is not given stays. */
+function setCellSelection(cellXml: string, keyFigure: string | undefined, restrictionGroups: string | undefined, description: string): string {
+  const groups = [...cellXml.matchAll(GROUPS_RE)].map((m) => m[0].trim());
+  const isKeyFigure = (g: string) => /^<Qry:groups\b[^>]*\binfoObject="1KYFNM"/.test(g);
+  const kf = keyFigure !== undefined ? keyFigureGroup(keyFigure, description || undefined) : groups.find(isKeyFigure) ?? '';
+  const rest = restrictionGroups !== undefined ? restrictionGroups.trim() : groups.filter((g) => !isKeyFigure(g)).join('\n  ');
+  const first = cellXml.search(/\s*<Qry:groups\b/);
+  const stripped = cellXml.replace(GROUPS_RE, '');
+  const at = first >= 0 ? first : stripped.lastIndexOf('</Qry:');
+  let out = stripped.slice(0, at) + '\n  ' + [kf, rest].filter(Boolean).join('\n  ') + stripped.slice(at);
+  if (keyFigure !== undefined) {
+    out = out.replace(
+      /(<Qry:defaultHint>(?:(?!<\/Qry:defaultHint>)[\s\S])*?<Qry:value>)[^<]*(<\/Qry:value>(?:(?!<\/Qry:defaultHint>)[\s\S])*?<Qry:type>InfoObject<\/Qry:type>)/,
+      `$1${escapeXml(keyFigure.toUpperCase())}$2`
+    ).replace(
+      /(<Qry:defaultHint>\s*<Qry:type>InfoObject<\/Qry:type>\s*<Qry:value>)[^<]*(<\/Qry:value>)/,
+      `$1${escapeXml(keyFigure.toUpperCase())}$2`
+    );
   }
-  const blockStart = pm.index!;
-  let block = pm[0].endsWith('/>') ? '<Qry:priorities>\n    </Qry:priorities>' : pm[0];
-  let lm = block.match(listRe(list));
-  if (!lm || lm.index === undefined) {
-    if (!present) return doc;
-    const scaling = block.match(listRe('scaling'));
-    const at = list === 'decimals' && scaling?.index !== undefined
-      ? scaling.index + scaling[0].length
-      : '<Qry:priorities>'.length;
-    block = block.slice(0, at) + `\n      <Qry:${list}/>` + block.slice(at);
-    lm = block.match(listRe(list))!;
-  }
-  const listXml = lm[0];
-  const tokenRe = new RegExp(`\\s*<Qry:tokens id="${escapeRegex(cellId)}"[^>]*\\/>`, 'g');
-  let updated = listXml.replace(tokenRe, '');
-  if (present) {
-    let max = 0;
-    for (const t of updated.matchAll(/priority="\s*(\d+)\s*"/g)) max = Math.max(max, parseInt(t[1], 10));
-    const token = `<Qry:tokens id="${cellId}" priority="${max + 1}"/>`;
-    const close = `</Qry:${list}>`;
-    updated = updated.endsWith(close)
-      ? updated.slice(0, updated.length - close.length).replace(/\s*$/, '') + `\n        ${token}\n      ${close}`
-      : `<Qry:${list}>\n        ${token}\n      ${close}`;
-  } else if (!/<Qry:tokens\b/.test(updated)) {
-    updated = `<Qry:${list}/>`;
-  }
-  const newBlock = block.slice(0, lm.index!) + updated + block.slice(lm.index! + listXml.length);
-  const newSub = sub.slice(0, blockStart) + newBlock + sub.slice(blockStart + pm[0].length);
-  return doc.slice(0, region.start) + newSub + doc.slice(region.end);
+  return out;
 }
 
 function checkDigit(value: number, what: string): void {
   if (!Number.isInteger(value) || value < 0 || value > 9) throw new Error(`${what} must be an integer between 0 and 9, or false.`);
 }
 
-/** Apply display properties to a cell element and keep the priorities lists in step. */
-function applyCellProperties(doc: string, cellId: string, op: CellOperation): { doc: string; applied: string[] } {
-  const applied: string[] = [];
-  const edit = (fn: (xml: string) => string) => {
-    const cell = findCells(doc).find((c) => c.id === cellId)!;
-    doc = replaceRange(doc, cell.start, cell.end, fn(cell.full));
-  };
+/** Properties a cell does not take, with the reason. */
+const CELL_PROPERTIES_REFUSED: Record<string, string> = {
+  description: 'give the description of the cell as description of the operation',
+  formula_collision: 'a cell is the place where the collision is already decided',
+  node_expanded: 'a cell has no child members',
+  calculation_priority: 'it belongs to the formula members of a structure',
+  disaggregation_data_extension: 'the modeling tools offer it for structure members only',
+};
+
+/**
+ * The backend returns a formula cell with an explicit visibility carrying that element
+ * twice, and reads the last one on save. Only the first of each setting is kept, so that
+ * the one being changed is the one that counts.
+ */
+function dropRepeatedSettings(cellXml: string): string {
+  let out = cellXml;
+  for (const tag of ['hidden', 'emphasize', 'signInversion', 'scaling', 'decimals']) {
+    let seen = false;
+    out = out.replace(new RegExp(`\\s*<Qry:${tag}\\b[^>]*\\/>`, 'g'), (el) => {
+      if (seen) return '';
+      seen = true;
+      return el;
+    });
+  }
+  return out;
+}
+
+/**
+ * Apply member properties to a cell. A cell is a member in the query model, so the
+ * element is handed to the member logic under a member's element name and type and
+ * turned back afterwards.
+ */
+function applyPropertiesToCell(cell: CellElement, props: MemberProperties, doc: string, conversions: PreparedConversions): string {
+  for (const [key, reason] of Object.entries(CELL_PROPERTIES_REFUSED)) {
+    if ((props as Record<string, unknown>)[key] !== undefined) throw new Error(`${key} cannot be set on a cell: ${reason}.`);
+  }
+  if (props.constant_selection !== undefined && cell.type !== 'SelectionCell') {
+    throw new Error('constant_selection applies to a selection cell only.');
+  }
+  if (props.exception_aggregation !== undefined && props.exception_aggregation !== false && cell.type !== 'FormulaCell') {
+    throw new Error('exception_aggregation applies to a formula cell only.');
+  }
+  const { disaggregation_reference: referenceRef, ...rest } = props;
+  let reference: string | undefined;
+  if (referenceRef !== undefined) {
+    if (rest.disaggregation !== 'absolute' && rest.disaggregation !== 'delta') {
+      throw new Error('disaggregation_reference is only meaningful with disaggregation "absolute" or "delta".');
+    }
+    reference = referenceRef === cell.id || (cell.description !== '' && referenceRef === cell.description)
+      ? cell.id
+      : resolveCell(doc, referenceRef, 'disaggregation_reference').id;
+  }
+  const memberType = cell.type === 'FormulaCell' ? 'MemberFormula' : 'MemberSelection';
+  const asMember = dropRepeatedSettings(cell.full)
+    .replace(new RegExp(`^<Qry:${cell.kind}\\b([^>]*?)xsi:type="Qry:${cell.type}"`), `<Qry:members$1xsi:type="Qry:${memberType}"`)
+    .replace(new RegExp(`</Qry:${cell.kind}>$`), '</Qry:members>');
+  let out = applyMemberProperties(asMember, rest, doc, conversions.elements);
+  if (reference !== undefined) {
+    out = out.replace(/<Qry:disaggregation default="false"([^>]*?)\/>/, `<Qry:disaggregation default="false"$1 reference="${reference}"/>`);
+  }
+  return out
+    .replace(new RegExp(`^<Qry:members\\b([^>]*?)xsi:type="Qry:${memberType}"`), `<Qry:${cell.kind}$1xsi:type="Qry:${cell.type}"`)
+    .replace(/<\/Qry:members>$/, `</Qry:${cell.kind}>`);
+}
+
+/** Apply the display, calculation and planning properties of an operation to a cell. */
+function applyCellProperties(doc: string, cellId: string, op: CellOperation, conversions: PreparedConversions): { doc: string; applied: string[] } {
+  const props: MemberProperties = { ...(op.properties ?? {}) };
+  let resetDecimals = false;
   if (op.decimals !== undefined) {
-    if (op.decimals !== false) checkDigit(op.decimals, 'decimals');
-    const el = op.decimals === false ? '<Qry:decimals/>' : `<Qry:decimals default="false" number="${op.decimals}"/>`;
-    edit((xml) => setCellChild(xml, 'decimals', el));
-    doc = setPriority(doc, 'decimals', cellId, op.decimals !== false);
-    applied.push('decimals');
+    if (props.decimals !== undefined) throw new Error('Give decimals either directly or in properties, not both.');
+    if (op.decimals === false) resetDecimals = true;
+    else {
+      checkDigit(op.decimals, 'decimals');
+      props.decimals = op.decimals;
+    }
   }
   if (op.scaling !== undefined) {
+    if (props.scaling !== undefined) throw new Error('Give scaling either directly or in properties, not both.');
     if (op.scaling !== false) checkDigit(op.scaling, 'scaling');
-    const el = op.scaling === false ? '<Qry:scaling/>' : `<Qry:scaling default="false" number="${op.scaling}"/>`;
-    edit((xml) => setCellChild(xml, 'scaling', el));
-    doc = setPriority(doc, 'scaling', cellId, op.scaling !== false);
-    applied.push('scaling');
+    props.scaling = op.scaling;
+  }
+  const applied = Object.keys(props);
+  if (applied.length > 0) {
+    const cell = findCells(doc).find((c) => c.id === cellId)!;
+    doc = replaceRange(doc, cell.start, cell.end, applyPropertiesToCell(cell, props, doc, conversions));
+  }
+  if (resetDecimals) {
+    const cell = findCells(doc).find((c) => c.id === cellId)!;
+    doc = replaceRange(doc, cell.start, cell.end, resetPrioritizedProperty(cell.full, 'decimals'));
+    applied.push('decimals');
   }
   return { doc, applied };
 }
 
+/** Copy a cell under fresh virtual ids, as a grid cell on other coordinates or as a help cell. */
+function copyCell(
+  doc: string,
+  source: CellElement,
+  kind: 'gridCells' | 'helpCells',
+  description: string | undefined,
+  coords?: { coord1: string; coord2: string }
+): { xml: string; id: string } {
+  let next = Number(allocateVirtualId(doc).slice('!VIRTUAL-'.length));
+  const vid = `!VIRTUAL-${next++}`;
+  let xml = source.full.split(`"${source.id}"`).join(`"${vid}"`);
+  for (const m of [...xml.matchAll(/<Qry:childFormulas\b[^>]*?\bid="([^"]+)"/g)]) {
+    xml = xml.split(`"${m[1]}"`).join(`"!VIRTUAL-${next++}"`);
+  }
+  xml = xml
+    .replace(/\s*<Qry:coordinateMember[12]>[^<]*<\/Qry:coordinateMember[12]>/g, '')
+    .replace(new RegExp(`^<Qry:${source.kind}\\b`), `<Qry:${kind}`)
+    .replace(new RegExp(`</Qry:${source.kind}>$`), `${coords ? coordsEl(coords.coord1, coords.coord2) + '\n' : ''}</Qry:${kind}>`)
+    .replace(
+      /(<Qry:defaultHint>(?:(?!<\/Qry:defaultHint>)[\s\S])*?<Qry:value>)\d+(<\/Qry:value>)/,
+      (whole: string, head: string, tail: string) => (/<Qry:type>InfoObject<\/Qry:type>/.test(whole) ? whole : `${head}${nextCellNumber(doc)}${tail}`)
+    );
+  if (description !== undefined) xml = setCellChild(xml, 'description', descEl(description));
+  return { xml, id: vid };
+}
+
 interface CellReport {
   action: string;
-  cell_id: string;
-  type: string;
+  cell_id?: string;
+  type?: string;
   description?: string;
   coordinates?: { member_1: string; member_2: string };
   applied?: string[];
   created_reference_cells?: string[];
+  copy_of?: string;
+  prioritized?: string[];
+  properties?: string[];
+  reset_cells?: string[];
 }
 
 /**
@@ -463,7 +585,13 @@ function dependents(doc: string, cellId: string): CellElement[] {
   return findCells(doc).filter((c) => c.id !== cellId && needle.test(c.full));
 }
 
-function applyOperation(state: { doc: string }, op: CellOperation, reports: CellReport[], variables: RestrictionVariables): void {
+function applyOperation(
+  state: { doc: string },
+  op: CellOperation,
+  reports: CellReport[],
+  variables: RestrictionVariables,
+  conversions: PreparedConversions
+): void {
   const structures = findStructures(state.doc);
   const context = op.action;
   const created: string[] = [];
@@ -477,9 +605,27 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
       }
       const vid = allocateVirtualId(state.doc);
       state.doc = insertCell(state.doc, 'gridCells', buildReferenceCell(vid, nextCellNumber(state.doc), op.description, coord1, coord2));
-      const props = applyCellProperties(state.doc, vid, op);
+      const props = applyCellProperties(state.doc, vid, op, conversions);
       state.doc = props.doc;
       reports.push({ action: op.action, cell_id: vid, type: 'ReferenceCell', description: op.description, coordinates: { member_1: coord1, member_2: coord2 }, applied: props.applied });
+      return;
+    }
+    case 'add_selection_cell': {
+      if (!op.key_figure) {
+        throw new Error(`${context}: key_figure is required — a selection cell replaces what the two members select, and every cell must name one key figure.`);
+      }
+      const { coord1, coord2 } = resolveCoordinates(structures, op.row_member, op.column_member, context);
+      const existing = cellAt(state.doc, coord1, coord2);
+      if (existing) {
+        throw new Error(`${context}: the intersection already has a cell, ${existing.id} (${existing.type}). Use update_cell or remove_cell.`);
+      }
+      const vid = allocateVirtualId(state.doc);
+      const xml = buildSelectionCell('gridCells', vid, hintEl(nextCellNumber(state.doc)), op.description, op.key_figure,
+        buildRestrictionGroups(op.restrictions, variables), { coord1, coord2 });
+      state.doc = insertCell(state.doc, 'gridCells', xml);
+      const props = applyCellProperties(state.doc, vid, op, conversions);
+      state.doc = props.doc;
+      reports.push({ action: op.action, cell_id: vid, type: 'SelectionCell', description: op.description, coordinates: { member_1: coord1, member_2: coord2 }, applied: props.applied });
       return;
     }
     case 'add_formula_cell': {
@@ -492,7 +638,7 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
       const formulaXml = renderCellFormula(state, structures, op.formula, created);
       const vid = allocateVirtualId(state.doc);
       state.doc = insertCell(state.doc, 'gridCells', buildFormulaCell('gridCells', vid, nextCellNumber(state.doc), op.description, formulaXml, { coord1, coord2 }));
-      const props = applyCellProperties(state.doc, vid, op);
+      const props = applyCellProperties(state.doc, vid, op, conversions);
       state.doc = props.doc;
       reports.push({ action: op.action, cell_id: vid, type: 'FormulaCell', description: op.description, coordinates: { member_1: coord1, member_2: coord2 }, applied: props.applied, created_reference_cells: created });
       return;
@@ -515,11 +661,12 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
         type = 'FormulaCell';
       } else {
         vid = allocateVirtualId(state.doc);
-        xml = buildSelectionHelpCell(vid, op.description, op.key_figure!, buildRestrictionGroups(op.restrictions, variables));
+        xml = buildSelectionCell('helpCells', vid, infoObjectHint(op.key_figure!), op.description, op.key_figure!,
+          buildRestrictionGroups(op.restrictions, variables));
         type = 'SelectionCell';
       }
       state.doc = insertCell(state.doc, 'helpCells', xml);
-      const props = applyCellProperties(state.doc, vid, op);
+      const props = applyCellProperties(state.doc, vid, op, conversions);
       state.doc = props.doc;
       reports.push({ action: op.action, cell_id: vid, type, description: op.description, applied: props.applied, created_reference_cells: created });
       return;
@@ -540,10 +687,22 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
         state.doc = replaceRange(state.doc, cell.start, cell.end, setCellChild(cell.full, 'description', descEl(op.description)));
         applied.push('description');
       }
-      const props = applyCellProperties(state.doc, target.id, op);
+      if (op.key_figure !== undefined || op.restrictions !== undefined) {
+        if (target.type !== 'SelectionCell') {
+          throw new Error(`${context}: ${target.id} is a ${target.type}; only a SelectionCell has a key figure and restrictions.`);
+        }
+        const cell = findCells(state.doc).find((c) => c.id === target.id)!;
+        const groups = op.restrictions !== undefined ? buildRestrictionGroups(op.restrictions, variables) : undefined;
+        state.doc = replaceRange(state.doc, cell.start, cell.end, setCellSelection(cell.full, op.key_figure, groups, cell.description));
+        if (op.key_figure !== undefined) applied.push('key_figure');
+        if (op.restrictions !== undefined) applied.push('restrictions');
+      }
+      const props = applyCellProperties(state.doc, target.id, op, conversions);
       state.doc = props.doc;
       applied.push(...props.applied);
-      if (applied.length === 0) throw new Error(`${context}: nothing to change — give formula, description, decimals or scaling.`);
+      if (applied.length === 0) {
+        throw new Error(`${context}: nothing to change — give formula, description, key_figure, restrictions, decimals, scaling or properties.`);
+      }
       reports.push({ action: op.action, cell_id: target.id, type: target.type, applied, created_reference_cells: created });
       return;
     }
@@ -557,9 +716,74 @@ function applyOperation(state: { doc: string }, op: CellOperation, reports: Cell
       const lineStart = state.doc.lastIndexOf('\n', target.start - 1);
       const from = lineStart >= 0 && state.doc.slice(lineStart, target.start).trim() === '' ? lineStart : target.start;
       state.doc = replaceRange(state.doc, from, target.end, '');
-      state.doc = setPriority(state.doc, 'decimals', target.id, false);
-      state.doc = setPriority(state.doc, 'scaling', target.id, false);
       reports.push({ action: op.action, cell_id: target.id, type: target.type, description: target.description });
+      return;
+    }
+    case 'duplicate_cell': {
+      const source = locateTarget(state.doc, structures, op, context);
+      const toGrid = op.to_row_member !== undefined || op.to_column_member !== undefined;
+      if (toGrid === Boolean(op.as_help_cell)) {
+        throw new Error(`${context}: give either to_row_member and to_column_member (a copy on another intersection) or as_help_cell.`);
+      }
+      let copy: { xml: string; id: string };
+      let coordinates: CellReport['coordinates'];
+      let description = op.description;
+      if (toGrid) {
+        const { coord1, coord2 } = resolveCoordinates(structures, op.to_row_member, op.to_column_member, context);
+        const existing = cellAt(state.doc, coord1, coord2);
+        if (existing) throw new Error(`${context}: the target intersection already has a cell, ${existing.id} (${existing.type}).`);
+        copy = copyCell(state.doc, source, 'gridCells', description, { coord1, coord2 });
+        coordinates = { member_1: coord1, member_2: coord2 };
+      } else {
+        if (source.type === 'ReferenceCell') {
+          throw new Error(`${context}: a reference cell stands for the value of its intersection and has nothing to carry over into a help cell.`);
+        }
+        description = description ?? (source.description ? `${source.description} (copy)` : undefined);
+        if (!description) throw new Error(`${context}: description is required — a help cell is referenced by it.`);
+        if (findCells(state.doc).some((c) => c.description === description)) {
+          throw new Error(`${context}: a cell with description '${description}' already exists.`);
+        }
+        copy = copyCell(state.doc, source, 'helpCells', description);
+      }
+      state.doc = insertCell(state.doc, toGrid ? 'gridCells' : 'helpCells', copy.xml);
+      const props = applyCellProperties(state.doc, copy.id, { ...op, description: undefined }, conversions);
+      state.doc = props.doc;
+      reports.push({ action: op.action, cell_id: copy.id, type: source.type, description, coordinates, copy_of: source.id, applied: props.applied });
+      return;
+    }
+    case 'prioritize': {
+      const memberIds = (op.members ?? []).map((ref) => resolveStructureMember(structures, ref, `${context} members`).id);
+      const cellIds = (op.cells ?? []).map((ref) => resolveCell(state.doc, ref, `${context} cells`).id);
+      if (memberIds.length + cellIds.length === 0) throw new Error(`${context}: give members and/or cells.`);
+      let groups: PriorityGroup[];
+      if (op.property === undefined || op.property === 'all') {
+        groups = [...PRIORITY_GROUPS];
+      } else {
+        const group = PRIORITY_PROPERTIES[op.property];
+        if (!group) throw new Error(`${context}: property must be one of ${Object.keys(PRIORITY_PROPERTIES).join(', ')}, or "all".`);
+        groups = [group];
+      }
+      const reset: string[] = [];
+      if (op.reset_cells) {
+        if (memberIds.length === 0) throw new Error(`${context}: reset_cells goes with members — it resets the cells on their rows or columns.`);
+        for (const cell of findCells(state.doc).filter((c) => c.kind === 'gridCells' && (memberIds.includes(c.coord1 ?? '') || memberIds.includes(c.coord2 ?? '')))) {
+          const current = findCells(state.doc).find((c) => c.id === cell.id)!;
+          const updated = groups.reduce((xml, group) => resetPrioritizedProperty(xml, group), current.full);
+          if (updated !== current.full) {
+            state.doc = replaceRange(state.doc, current.start, current.end, updated);
+            reset.push(cell.id);
+          }
+        }
+      }
+      const priorities = readPriorities(state.doc);
+      for (const id of [...memberIds, ...cellIds]) for (const group of groups) raisePriority(priorities, group, id);
+      state.doc = writePriorities(state.doc, priorities);
+      reports.push({
+        action: op.action,
+        prioritized: [...memberIds, ...cellIds],
+        properties: op.property === undefined || op.property === 'all' ? ['all'] : [op.property],
+        ...(reset.length > 0 ? { reset_cells: reset } : {}),
+      });
       return;
     }
     default:
@@ -579,17 +803,24 @@ function locateTarget(doc: string, structures: Structure[], op: CellOperation, c
 export function applyCellOperations(
   doc: string,
   operations: CellOperation[],
-  variables: RestrictionVariables = NO_RESTRICTION_VARIABLES
+  variables: RestrictionVariables = NO_RESTRICTION_VARIABLES,
+  conversions: PreparedConversions = { elements: new Map(), definitions: [] }
 ): { doc: string; reports: CellReport[] } {
-  const state = { doc: embedVariableDefinitions(doc, variables.definitions) };
+  const touchesConversions = operations.some((op) => op.properties?.currency_conversion !== undefined || op.properties?.unit_conversion !== undefined);
+  const conversionVariablesBefore = touchesConversions ? conversionVariableIds(doc) : undefined;
+  const state = { doc: embedVariableDefinitions(doc, [...variables.definitions, ...conversions.definitions]) };
   const reports: CellReport[] = [];
   operations.forEach((op, i) => {
     try {
-      applyOperation(state, op, reports, variables);
+      // Each operation is settled on its own, so that a later one sees the lists the earlier one left.
+      const before = state.doc;
+      applyOperation(state, op, reports, variables, conversions);
+      state.doc = reconcilePriorities(before, state.doc);
     } catch (err) {
       throw new Error(`Operation ${i + 1} (${op.action}): ${err instanceof Error ? err.message : String(err)}`);
     }
   });
+  if (conversionVariablesBefore) state.doc = dropUnusedConversionVariables(state.doc, conversionVariablesBefore);
   return { doc: state.doc, reports };
 }
 
@@ -597,12 +828,22 @@ export async function bwUpdateQueryCells(client: BwClient, args: UpdateQueryCell
   if (!args.query_name) throw new Error('query_name is required.');
   if (!Array.isArray(args.operations) || args.operations.length === 0) throw new Error('operations must be a non-empty array.');
   const variables = await resolveRestrictionVariables(client, args.operations.flatMap((op) => op.restrictions ?? []));
+  const conversionRequests = args.operations.flatMap((op) =>
+    (['currency', 'unit'] as const).flatMap((kind) => {
+      const spec = op.properties?.[`${kind}_conversion`];
+      return spec ? [{ kind, spec }] : [];
+    })
+  );
+  const conversions: PreparedConversions =
+    conversionRequests.length > 0
+      ? await prepareConversions(client, await queryProviderName(client, args.query_name), conversionRequests)
+      : { elements: new Map<string, string>(), definitions: [] };
   let reports: CellReport[] = [];
   const { messages } = await withQueryDocument(client, args.query_name, (xml) => {
-    const result = applyCellOperations(xml, args.operations, variables);
+    const result = applyCellOperations(xml, args.operations, variables, conversions);
     reports = result.reports;
     return result.doc;
-  }, args.transport);
+  }, args.transport, true);
   return JSON.stringify({
     success: true,
     query_name: args.query_name.toUpperCase(),

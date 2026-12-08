@@ -4381,10 +4381,12 @@ const TOOL_DEFINITIONS = [
       description:
         'Manage the cell definitions of an existing BW Query that has two structures (one on each axis): ' +
         'add reference cells (make the value at an intersection of a member of each structure addressable), ' +
-        'add formula cells at an intersection, add help cells (formula or selection cells outside the grid, ' +
-        'used as reusable operands such as a unit-free denominator), change a cell\'s formula, description, ' +
-        'decimals or scaling, and remove cells. Members and cells are addressed by description or id; ' +
-        'bw_get_query lists the existing cells with the member descriptions they sit on. ' +
+        'add formula cells or selection cells at an intersection, add help cells (formula or selection cells ' +
+        'outside the grid, used as reusable operands such as a unit-free denominator), change a cell\'s formula, ' +
+        'selection, description and display, calculation and planning properties, duplicate cells, remove ' +
+        'cells, and decide which setting wins where a member of one structure meets a member of the other ' +
+        '(prioritize). Members and cells are addressed by description or id; bw_get_query lists the existing ' +
+        'cells with the member descriptions they sit on, and the priorities. ' +
         'All operations are applied in a single save.',
       inputSchema: {
         type: 'object',
@@ -4405,15 +4407,23 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['add_reference_cell', 'add_formula_cell', 'add_help_cell', 'update_cell', 'remove_cell'],
+                  enum: [
+                    'add_reference_cell', 'add_formula_cell', 'add_selection_cell', 'add_help_cell',
+                    'update_cell', 'duplicate_cell', 'remove_cell', 'prioritize',
+                  ],
                   description:
                     'add_reference_cell: a ReferenceCell at row_member × column_member. ' +
                     'add_formula_cell: a FormulaCell at row_member × column_member (formula required). ' +
+                    'add_selection_cell: a SelectionCell at row_member × column_member, which replaces what the two ' +
+                    'members select there (key_figure required, optional restrictions). ' +
                     'add_help_cell: a help cell outside the grid, either a formula cell (formula) or a selection ' +
                     'cell (key_figure, optional restrictions); description required. ' +
-                    'update_cell: change formula / description / decimals / scaling of the cell given by cell, or ' +
-                    'by row_member × column_member. remove_cell: remove that cell; refused while another cell\'s ' +
-                    'formula references it.',
+                    'update_cell: change formula, key_figure / restrictions (selection cell), description, decimals, ' +
+                    'scaling or properties of the cell given by cell, or by row_member × column_member. ' +
+                    'duplicate_cell: copy that cell to to_row_member × to_column_member, or as a help cell ' +
+                    '(as_help_cell). remove_cell: remove that cell; refused while another cell\'s formula ' +
+                    'references it. prioritize: move members and/or cells to the top of the priority list of ' +
+                    'property, so that their setting applies where it meets another one.',
                 },
                 row_member: {
                   type: 'string',
@@ -4428,7 +4438,7 @@ const TOOL_DEFINITIONS = [
                 },
                 cell: {
                   type: 'string',
-                  description: 'Existing cell for update_cell / remove_cell, by description or id.',
+                  description: 'Existing cell for update_cell / duplicate_cell / remove_cell, by description or id.',
                 },
                 description: {
                   type: 'string',
@@ -4447,11 +4457,13 @@ const TOOL_DEFINITIONS = [
                 },
                 key_figure: {
                   type: 'string',
-                  description: 'Selection help cell: technical name of the key figure it reads (e.g. "IOBJ_NAME").',
+                  description: 'Selection cell: technical name of the key figure it reads (e.g. "IOBJ_NAME").',
                 },
                 restrictions: {
                   type: 'array',
-                  description: 'Selection help cell: characteristic restrictions, same shape as in bw_update_query_key_figures.',
+                  description:
+                    'Selection cell: characteristic restrictions, same shape as in bw_update_query_key_figures. ' +
+                    'With update_cell they replace the existing restrictions.',
                   items: {
                     type: 'object',
                     properties: {
@@ -4514,6 +4526,55 @@ const TOOL_DEFINITIONS = [
                 },
                 scaling: {
                   description: 'Scaling factor as a power of ten 0-9 for the cell, or false to return to the default.',
+                },
+                properties: {
+                  type: 'object',
+                  description:
+                    'Display, calculation and planning properties of the cell, with the keys and values of the ' +
+                    'member properties of bw_update_query_key_figures: hidden, emphasize, sign_inversion, scaling, ' +
+                    'decimals, calculation, input_mode, disaggregation, disaggregation_reference (another cell, or ' +
+                    'the cell itself), currency_conversion, unit_conversion, technical_name, exception_aggregation ' +
+                    '(formula cell only), constant_selection (selection cell only). A property set here moves the ' +
+                    'cell to the top of the priority list of that property.',
+                },
+                to_row_member: {
+                  type: 'string',
+                  description: 'duplicate_cell: member of one structure the copy sits on, with to_column_member.',
+                },
+                to_column_member: {
+                  type: 'string',
+                  description: 'duplicate_cell: member of the other structure the copy sits on.',
+                },
+                as_help_cell: {
+                  type: 'boolean',
+                  description:
+                    'duplicate_cell: copy a formula or selection cell as a help cell instead; description names ' +
+                    'the copy (default: the description with " (copy)").',
+                },
+                members: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'prioritize: structure members whose setting is to win, by description or id.',
+                },
+                cells: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'prioritize: cells whose setting is to win, by description or id.',
+                },
+                property: {
+                  type: 'string',
+                  enum: [
+                    'all', 'scaling', 'decimals', 'sign_inversion', 'emphasize', 'formula_collision', 'single_values_as',
+                    'cumulation', 'result_as', 'input_mode', 'disaggregation', 'currency_conversion', 'unit_conversion',
+                    'conversion_target',
+                  ],
+                  description: 'prioritize: the property whose priority list is changed (default "all").',
+                },
+                reset_cells: {
+                  type: 'boolean',
+                  description:
+                    'prioritize with members: also set that property of the grid cells on those members back to ' +
+                    'the default, so that no cell overrides the member.',
                 },
               },
               required: ['action'],

@@ -10,6 +10,7 @@ import {
   stripInfoAreaSentinel,
 } from '../bw-client.js';
 import { readForSave, emptyTextNote, type SaveRead } from './query_update.js';
+import { PRIORITY_PROPERTIES } from './query_priorities.js';
 
 // Fallback version range used when the discovery document does not advertise a
 // query media type. The exact query version depends on the BW backend SP level,
@@ -754,8 +755,9 @@ const PROVIDER_LABELS: Record<string, string> = {
   IOBJ: 'InfoObject',
 };
 
-function renderMemberLines(members: unknown[], indent: string, lines: string[]): void {
-  for (const m of members as Record<string, unknown>[]) {
+/** The settings of a member or cell that differ from the default, as short labels. */
+function memberFlags(m: Record<string, unknown>): string[] {
+  {
     const flags: string[] = [];
     if (m['visibility'] && m['visibility'] !== 'showAlways') flags.push(`visibility=${m['visibility']}`);
     const planning = m['planning'] as Record<string, unknown> | undefined;
@@ -798,6 +800,13 @@ function renderMemberLines(members: unknown[], indent: string, lines: string[]):
     if (m['signInversion'] === true) flags.push('signInversion=true');
     if (m['constantSelection'] === true) flags.push('constantSelection=true');
     if (m['inverseFor']) flags.push(`inverseFor=${m['inverseFor']}`);
+    return flags;
+  }
+}
+
+function renderMemberLines(members: unknown[], indent: string, lines: string[]): void {
+  for (const m of members as Record<string, unknown>[]) {
+    const flags = memberFlags(m);
     const label = m['description'] ? String(m['description']) : String(m['id'] ?? '');
     lines.push(`${indent}${label}  [${m['type']}]${flags.length > 0 ? '  ' + flags.join('  ') : ''}`);
     if (m['formula']) lines.push(`${indent}  Formula: ${m['formula']}`);
@@ -1046,17 +1055,31 @@ function renderQueryText(q: Record<string, unknown>): string {
     lines.push(`── Cell Definitions ──`);
     lines.push(`  Grid cells: ${gridCells.length}  Help cells: ${helpCells.length}`);
     for (const hc of helpCells as Record<string, unknown>[]) {
-      lines.push(`  Help cell [${s(hc['type'])}] ${s(hc['description'])}  id=${s(hc['id'])}`);
+      const flags = memberFlags((hc['settings'] as Record<string, unknown> | undefined) ?? {});
+      lines.push(`  Help cell [${s(hc['type'])}] ${s(hc['description'])}  id=${s(hc['id'])}${flags.length > 0 ? '  ' + flags.join('  ') : ''}`);
       if (hc['formula']) lines.push(`    Formula: ${s(hc['formula'])}`);
       const sel = hc['selections'] as unknown[] | undefined;
       if (sel && sel.length > 0) lines.push(`    Selection: ${formatMemberSelection(sel as Record<string, unknown>[])}`);
     }
     for (const gc of gridCells as Record<string, unknown>[]) {
+      const flags = memberFlags((gc['settings'] as Record<string, unknown> | undefined) ?? {});
       lines.push(
         `  Grid cell [${s(gc['type'])}] ${s(gc['coordinateMember1Description']) || s(gc['coordinateMember1'])} × ` +
-        `${s(gc['coordinateMember2Description']) || s(gc['coordinateMember2'])}  "${s(gc['description'])}"  id=${s(gc['id'])}`
+        `${s(gc['coordinateMember2Description']) || s(gc['coordinateMember2'])}  "${s(gc['description'])}"  id=${s(gc['id'])}` +
+        (flags.length > 0 ? '  ' + flags.join('  ') : '')
       );
       if (gc['formula']) lines.push(`    Formula: ${s(gc['formula'])}`);
+      const sel = gc['selections'] as unknown[] | undefined;
+      if (sel && sel.length > 0) lines.push(`    Selection: ${formatMemberSelection(sel as Record<string, unknown>[])}`);
+    }
+  }
+
+  const priorities = q['priorities'] as Record<string, { name: string; priority: number }[]> | undefined;
+  if (priorities && Object.keys(priorities).length > 0) {
+    lines.push('');
+    lines.push('── Priorities (highest first) ──');
+    for (const [property, tokens] of Object.entries(priorities)) {
+      lines.push(`  ${property}: ${tokens.map((t) => t.name).join(' > ')}`);
     }
   }
 
@@ -1462,7 +1485,10 @@ export function parseQueryDocument(
       collectMembers(ensureArray(n['Qry:childMembers']) as Record<string, unknown>[]);
     }
   };
-  if (hasCellDefinitions || exceptions.length > 0 || conditions.length > 0) {
+  const prioritiesNode = mainComp['Qry:priorities'] as Record<string, unknown> | undefined;
+  const hasPriorities = prioritiesNode !== undefined && typeof prioritiesNode === 'object' &&
+    Object.values(prioritiesNode).some((list) => list !== '' && list !== undefined && list !== null);
+  if (hasCellDefinitions || hasPriorities || exceptions.length > 0 || conditions.length > 0) {
     for (const axis of [...ensureArray(mainComp['Qry:rows']), ...ensureArray(mainComp['Qry:columns'])] as Record<string, unknown>[]) {
       if (axis['@_xsi:type'] === 'Qry:CustomDimension') collectMembers(ensureArray(axis['Qry:members']) as Record<string, unknown>[]);
     }
@@ -1503,6 +1529,38 @@ export function parseQueryDocument(
     return formulaToken ? renderFormula(formulaToken, variableMap, ckfMap, rkfMap, cellLabels) : '';
   };
 
+  // A cell is a member in the query model and carries the same settings.
+  const cellNames = new Map<string, string>([...structureMemberNames, ...cellLabels]);
+  const SETTING_KEYS = [
+    'visibility', 'decimals', 'technical_name', 'emphasize', 'signInversion', 'scaling', 'currency_conversion',
+    'unit_conversion', 'calculation', 'planning', 'exceptionAggregation', 'constantSelection',
+  ];
+  const cellSettings = (c: Record<string, unknown>) => {
+    // The backend returns the visibility of a formula cell twice.
+    const node: Record<string, unknown> = { ...c, 'Qry:childMembers': undefined, 'Qry:childFormulas': undefined };
+    for (const [key, value] of Object.entries(node)) if (Array.isArray(value) && key !== 'Qry:groups') node[key] = value[value.length - 1];
+    const parsed = parseMemberRecursive(node, variableMap, ckfMap, rkfMap, cellNames);
+    const settings: Record<string, unknown> = {};
+    for (const key of SETTING_KEYS) if (parsed[key] !== undefined) settings[key] = parsed[key];
+    if (settings['constantSelection'] !== true) delete settings['constantSelection'];
+    return settings;
+  };
+
+  const priorities: Record<string, { id: string; name: string; priority: number }[]> = {};
+  if (hasPriorities) {
+    for (const [property, group] of Object.entries(PRIORITY_PROPERTIES)) {
+      const list = prioritiesNode![`Qry:${group}`] as Record<string, unknown> | undefined;
+      const tokens = (list && typeof list === 'object' ? ensureArray(list['Qry:tokens']) : []) as Record<string, unknown>[];
+      if (tokens.length === 0) continue;
+      priorities[property] = tokens
+        .map((t) => {
+          const id = String(t['@_id'] ?? '');
+          return { id, name: cellNames.get(id) ?? id, priority: parseInt(String(t['@_priority'] ?? '0'), 10) || 0 };
+        })
+        .sort((a, b) => b.priority - a.priority);
+    }
+  }
+
   const gridCells = gridCellsRaw.map((gc) => {
     const gcType = gc['@_xsi:type'] as string;
     const coord1 = (gc['Qry:coordinateMember1'] as string) ?? '';
@@ -1517,6 +1575,9 @@ export function parseQueryDocument(
       coordinateMember2Description: structureMemberNames.get(coord2) ?? '',
     };
     if (gcType === 'Qry:FormulaCell') cell['formula'] = cellFormula(gc);
+    if (gcType === 'Qry:SelectionCell') cell['selections'] = parseSelectionGroups(ensureArray(gc['Qry:groups']), ckfMap, rkfMap, variableMap);
+    const settings = cellSettings(gc);
+    if (Object.keys(settings).length > 0) cell['settings'] = settings;
     return cell;
   });
 
@@ -1529,6 +1590,8 @@ export function parseQueryDocument(
     };
     if (hcType === 'Qry:FormulaCell') cell['formula'] = cellFormula(hc);
     else cell['selections'] = parseSelectionGroups(ensureArray(hc['Qry:groups']), ckfMap, rkfMap, variableMap);
+    const settings = cellSettings(hc);
+    if (Object.keys(settings).length > 0) cell['settings'] = settings;
     return cell;
   });
 
@@ -1596,6 +1659,7 @@ export function parseQueryDocument(
     hasCellDefinitions,
     gridCells,
     helpCells,
+    ...(Object.keys(priorities).length > 0 ? { priorities } : {}),
   };
 
   if (versionNote) output['versionNote'] = versionNote;

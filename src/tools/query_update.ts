@@ -1,4 +1,5 @@
 import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter } from './query_reusable_filter.js';
+import { reconcilePriorities } from './query_priorities.js';
 import { conversionElement, conversionKey, conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type MemberConversion } from './query_conversion.js';
 import { BwClient, createClientFromEnv, bwSeg, lockSessionHeader } from '../bw-client.js';
 import { QUERY_ACCEPT_LIST, queryAccept, queryWriteMediaType, variableAccept, ckfAccept, rkfAccept, structureAccept } from './query.js';
@@ -759,6 +760,8 @@ export async function withQueryDocument(
   queryName: string,
   mutate: (xml: string, ctx: SaveContext) => string,
   corrNr?: string,
+  /** The mutation keeps the priority lists in step itself, operation by operation. */
+  prioritiesSettled = false,
 ): Promise<{ messages: string[] }> {
   const nameLower = queryName.toLowerCase();
   const path = `/sap/bw/modeling/query/${bwSeg(nameLower)}/a`;
@@ -782,7 +785,9 @@ export async function withQueryDocument(
   try {
     // The save runs in the language of the read: it rewrites the texts of that language.
     const client2 = createClientFromEnv(read.saveLanguage);
-    const mutated = await bindTextVariables(client2, mutate(stripCheckMarkers(read.body), { language: read.language }));
+    const original = stripCheckMarkers(read.body);
+    const changed = mutate(original, { language: read.language });
+    const mutated = await bindTextVariables(client2, prioritiesSettled ? changed : reconcilePriorities(original, changed));
 
     const csrf2 = await client2.getCsrfToken();
     const corrNrPrefix = corrNr ? `corrNr=${corrNr}&` : '';

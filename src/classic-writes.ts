@@ -48,7 +48,7 @@ export const CLASSIC_WRITE_STATUS: Record<string, ClassicWriteStatus> = {
   bw_update_query_key_figures: { verdict: 'verified' },
   bw_update_query_characteristic: { verdict: 'verified' },
   bw_update_query_settings: { verdict: 'verified' },
-  bw_update_query_cells: { verdict: 'verified', note: 'reference, formula and help cells; decimals and scaling with their priorities' },
+  bw_update_query_cells: { verdict: 'verified', note: 'reference, formula, selection and help cells; properties, duplicate and priorities' },
   bw_update_query_exceptions: { verdict: 'verified', note: 'add, change, duplicate and remove; per-member scope, for_each_member and cell restrictions' },
   bw_update_query_conditions: { verdict: 'verified', note: 'add, change and remove; ranking and threshold operators, assignment to characteristics' },
   bw_create_variable: { verdict: 'verified' },
