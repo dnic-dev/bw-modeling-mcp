@@ -4269,7 +4269,8 @@ const TOOL_DEFINITIONS = [
       description:
         'Change query-level display and behaviour settings of an existing BW Query (description, zero ' +
         'suppression, key date, remote access, result position, sign presentation, zero presentation, universal ' +
-        'display hierarchy, document links, and related flags). Only the provided settings are applied in a single save. ' +
+        'display hierarchy, document links, runtime properties such as read mode and cache mode, and related flags). ' +
+        'Only the provided settings are applied in a single save. ' +
         'The InfoProvider, technical name, and package cannot be changed. ' +
         'All names must be technical names (e.g. "QUERY_NAME").',
       inputSchema: {
@@ -4371,6 +4372,22 @@ const TOOL_DEFINITIONS = [
             description:
               'Order of the variables on the variable screen, as technical names (e.g. ["VARIABLE_A", "VARIABLE_B"]). ' +
               'Variables that are not named follow in their current order.',
+          },
+          runtime_properties: {
+            type: 'object',
+            description:
+              'Runtime properties the query overrides; every property not set follows the InfoProvider. A value sets ' +
+              'the override, null removes it. An empty object {} saves nothing and lists every property the query ' +
+              'offers with its values, their meaning and the default. Properties: integrity_profile, read_mode ' +
+              '("A" all data at once, "X" on navigation, "H" on navigation and hierarchy expansion), cache_mode ' +
+              '("I" inactive, "0" local, "D" database), cache_usage_mode, cache_despite_virtual_characteristics, ' +
+              'hana_operations, materialize_intermediate_result, force_calculation_scenario, ' +
+              'use_selection_of_structure_elements, read_child_members, olap_effort, optimization_mode, ' +
+              'optimization_periods, high_precision, no_parallel_processing, formula_after_aggregation, ' +
+              'generation_log, statistic_detail_level, document_support, document_store. ' +
+              'Switches take true or false, the others the ' +
+              'value codes of the system. The values are checked against the rules of the system, including how ' +
+              'one property narrows another (an integrity profile fixes read mode and cache mode, for example).',
           },
         },
         required: ['query_name'],

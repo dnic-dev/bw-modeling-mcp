@@ -11,6 +11,7 @@ import {
 } from '../bw-client.js';
 import { readForSave, emptyTextNote, type SaveRead } from './query_update.js';
 import { PRIORITY_PROPERTIES } from './query_priorities.js';
+import { describeRuntimeProperties, fetchRuntimeRules, readRuntimeAttributes, type RuntimeRule } from './query_runtime.js';
 
 // Fallback version range used when the discovery document does not advertise a
 // query media type. The exact query version depends on the BW backend SP level,
@@ -925,6 +926,14 @@ function renderQueryText(q: Record<string, unknown>): string {
       : kd['kind'] === 'fixed' ? `fixed ${s(kd['date'])}` : 'system date';
     lines.push(`  Key date: ${kdText}`);
   }
+  const runtime = (settings['runtimeProperties'] as Record<string, unknown>[] | undefined) ?? [];
+  if (runtime.length > 0) {
+    lines.push('  Runtime properties set on the query (all others follow the InfoProvider):');
+    for (const r of runtime) {
+      const value = typeof r['value'] === 'boolean' ? bool(r['value']) : `"${s(r['value'])}"`;
+      lines.push(`    ${s(r['property'])} = ${value}${r['description'] ? ` (${s(r['description'])})` : ''}${r['label'] ? `  — ${s(r['label'])}` : ''}`);
+    }
+  }
 
   renderVariablesAndFilter(q, lines);
 
@@ -1824,6 +1833,19 @@ export async function bwGetQuery(queryName: string, format: 'text' | 'raw' = 'te
   }
 
   const output = parseQueryDocument(xmlBody, queryName, versionNote);
+  const runtimeAttrs = readRuntimeAttributes(xmlBody);
+  let runtimeRules: RuntimeRule[] = [];
+  let runtimeViews = describeRuntimeProperties(runtimeAttrs, runtimeRules);
+  if (runtimeViews.length > 0) {
+    // The rules only add the texts; the overrides are shown without them when they cannot be read.
+    try {
+      runtimeRules = await fetchRuntimeRules(client, queryName);
+      runtimeViews = describeRuntimeProperties(runtimeAttrs, runtimeRules);
+    } catch {
+      /* keep the codes */
+    }
+    (output['settings'] as Record<string, unknown>)['runtimeProperties'] = runtimeViews;
+  }
   if (format === 'raw') return JSON.stringify(output, null, 2);
   return renderQueryText(output);
 }

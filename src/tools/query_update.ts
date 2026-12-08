@@ -1,5 +1,9 @@
 import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter } from './query_reusable_filter.js';
 import { reconcilePriorities } from './query_priorities.js';
+import {
+  applyRuntimeProperties, fetchRuntimeRules, listRuntimeOptions, readRuntimeAttributes, writeRuntimeAttributes,
+  type RuntimePropertyInput, type RuntimeRule,
+} from './query_runtime.js';
 import { conversionElement, conversionKey, conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type MemberConversion } from './query_conversion.js';
 import { BwClient, createClientFromEnv, bwSeg, lockSessionHeader } from '../bw-client.js';
 import { QUERY_ACCEPT_LIST, queryAccept, queryWriteMediaType, variableAccept, ckfAccept, rkfAccept, structureAccept } from './query.js';
@@ -4575,6 +4579,8 @@ export interface UpdateQuerySettingsArgs {
   planning_new_lines?: boolean;
   planning_read_posted?: boolean;
   variable_order?: string[];
+  /** Runtime properties to override (a value) or to let follow the InfoProvider again (null); {} lists them. */
+  runtime_properties?: RuntimePropertyInput;
   transport?: string;
 }
 
@@ -4797,6 +4803,30 @@ export async function bwUpdateQuerySettings(
   const bool = (b: boolean) => (b ? 'true' : 'false');
   const applied: string[] = [];
 
+  let runtimeRules: RuntimeRule[] = [];
+  if (args.runtime_properties !== undefined) {
+    if (args.runtime_properties === null || typeof args.runtime_properties !== 'object' || Array.isArray(args.runtime_properties)) {
+      throw new Error('runtime_properties takes an object of property names and values.');
+    }
+    runtimeRules = await fetchRuntimeRules(client, args.query_name);
+    if (runtimeRules.length === 0) {
+      throw new Error('The system returned no rules for the runtime properties of this query, so they cannot be checked.');
+    }
+    if (Object.keys(args.runtime_properties).length === 0) {
+      if (settingKeys.length > 1) {
+        throw new Error('An empty runtime_properties lists what can be set and saves nothing; give it without other settings.');
+      }
+      const current = await client.get(`/sap/bw/modeling/query/${bwSeg(args.query_name.toLowerCase())}/a`, queryAccept());
+      return JSON.stringify({
+        success: true,
+        query_name: args.query_name.toUpperCase(),
+        saved: false,
+        runtime_property_options: listRuntimeOptions(readRuntimeAttributes(current.body), runtimeRules),
+        note: 'A property without "value" follows the InfoProvider and takes the default shown. Nothing was changed.',
+      });
+    }
+  }
+
   if (args.key_date !== undefined && args.key_date_variable !== undefined) {
     throw new Error('Give either key_date or key_date_variable, not both.');
   }
@@ -4938,6 +4968,12 @@ export async function bwUpdateQuerySettings(
       }
       doc = reorderQueryVariables(doc, args.variable_order);
       applied.push('variable_order');
+    }
+
+    if (args.runtime_properties !== undefined) {
+      const result = applyRuntimeProperties(readRuntimeAttributes(doc), args.runtime_properties, runtimeRules);
+      doc = writeRuntimeAttributes(doc, result.attrs);
+      applied.push(...result.applied);
     }
 
     return doc;
