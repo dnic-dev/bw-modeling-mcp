@@ -41,6 +41,7 @@ import {
   withQueryDocument,
   renderFormulaNode,
   resolveRestrictionVariables,
+  resolveRestrictionNodes,
   resolveVariable,
   setMemberChildElement,
   NO_RESTRICTION_VARIABLES,
@@ -54,6 +55,8 @@ import {
   type KeyFigureRestriction,
 } from './query_update.js';
 import type { RkfRestriction, RkfRestrictionValue, RkfOperator } from './rkf_create.js';
+import { resolveKeyFigureFolder } from './component_folders.js';
+import { conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type PreparedConversions } from './query_conversion.js';
 import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral, checkDefaultValues, characteristicDefaultXml, parseDefaultValues, defaultValuesReadBack, type VariableDefaultValue } from './variable.js';
 import { linkedComponentsNote } from './query_check.js';
 
@@ -439,6 +442,10 @@ export interface CreateCkfArgs {
   formula: FormulaNode;
   decimals?: number;
   exception_aggregation?: ExceptionAggregation | false | null;
+  /** Display and planning properties of the key figure. */
+  properties?: MemberProperties;
+  /** Folder the key figure is filed under. */
+  folder?: string;
   info_area?: string;
   package?: string;
   transport_request?: string;
@@ -479,6 +486,10 @@ export async function bwCreateCkf(client: BwClient, args: CreateCkfArgs): Promis
   const formulaXml = await renderComponentFormula(client, args.formula, 'Qry:formulaToken', uidCache);
   const exceptionAggregation = normalizeExceptionAggregation(args.exception_aggregation);
   const excAggXml = excAggEl(exceptionAggregation);
+  const preparedSettings = await prepareMeasureSettings(client, 'ckf', async () => provider, {
+    properties: args.properties,
+    folder: args.folder,
+  });
 
   // Step 1: compexist — name check + server-generated ELEMUID.
   const existResult = await client.rawGet(
@@ -616,7 +627,7 @@ export async function bwCreateCkf(client: BwClient, args: CreateCkfArgs): Promis
           next = next.replace(/(<adtCore:packageRef\b[^>]*\/>)/, `$1${infoAreaEl}`);
         }
       }
-      return next;
+      return applyMeasureSettings(next, preparedSettings, []);
     },
     transport
   );
@@ -671,6 +682,10 @@ export interface UpdateCkfArgs {
   decimals?: number;
   /** Set the exception aggregation, or false / null to return to standard aggregation. */
   exception_aggregation?: ExceptionAggregation | false | null;
+  /** Display and planning properties of the key figure. */
+  properties?: MemberProperties;
+  /** Folder the key figure is filed under; an empty string takes it out of its folder. */
+  folder?: string;
   transport_request?: string;
 }
 
@@ -804,9 +819,13 @@ export async function bwUpdateCkf(client: BwClient, args: UpdateCkfArgs): Promis
     !args.operations?.length &&
     args.description === undefined &&
     args.decimals === undefined &&
-    args.exception_aggregation === undefined
+    args.exception_aggregation === undefined &&
+    args.properties === undefined &&
+    args.folder === undefined
   ) {
-    throw new Error('Nothing to do: pass formula, operations, description, decimals, and/or exception_aggregation.');
+    throw new Error(
+      'Nothing to do: pass formula, operations, description, decimals, exception_aggregation, properties and/or folder.'
+    );
   }
   if (args.decimals !== undefined && (args.decimals < 0 || args.decimals > 9)) {
     throw new Error('decimals must be between 0 and 9.');
@@ -840,12 +859,20 @@ export async function bwUpdateCkf(client: BwClient, args: UpdateCkfArgs): Promis
     }
   }
 
-  const applied: string[] = [];
-  const { messages, document } = await withElementDocument(
+  const preparedSettings = await prepareMeasureSettings(
     client,
     'ckf',
-    nameUpper,
-    (doc) => {
+    async () => {
+      const { body } = await client.get(`/sap/bw/modeling/ckf/${bwSeg(nameUpper.toLowerCase())}/a`, ckfAccept());
+      const provider = body.match(/<Qry:mainComponent\b[^>]*?\bproviderName="([^"]*)"/)?.[1];
+      if (!provider) throw new Error(`Could not determine the InfoProvider of CKF '${nameUpper}'.`);
+      return provider;
+    },
+    { properties: args.properties, folder: args.folder }
+  );
+
+  const applied: string[] = [];
+  const editFormula = (doc: string): string => {
       let next = doc;
 
       if (args.description !== undefined) {
@@ -954,6 +981,14 @@ export async function bwUpdateCkf(client: BwClient, args: UpdateCkfArgs): Promis
       }
 
       return next;
+    };
+  const { messages, document } = await withElementDocument(
+    client,
+    'ckf',
+    nameUpper,
+    (doc) => {
+      applied.length = 0;
+      return applyMeasureSettings(editFormula(doc), preparedSettings, applied);
     },
     args.transport_request?.toUpperCase()
   );
@@ -977,14 +1012,327 @@ export async function bwUpdateCkf(client: BwClient, args: UpdateCkfArgs): Promis
   );
 }
 
+// ── Settings shared by reusable restricted and calculated key figures ───────
+
+export interface MeasureSettings {
+  /** Display and planning properties of the key figure, as on a structure member. */
+  properties?: MemberProperties;
+  /** Folder the key figure is filed under; an empty string takes it out of its folder. */
+  folder?: string;
+}
+
+export interface PreparedMeasureSettings {
+  settings: MeasureSettings;
+  conversions: PreparedConversions;
+}
+
+const MEASURE_PROPERTIES_REFUSED: Record<string, string> = {
+  description: 'pass description on the tool itself',
+  disaggregation_reference: 'a reusable key figure has no other member to refer to',
+  formula_collision: 'it takes effect between the two structures of a query and is set on the member there',
+};
+
+export function hasMeasureSettings(settings: MeasureSettings): boolean {
+  return settings.properties !== undefined || settings.folder !== undefined;
+}
+
+/** Check the settings and resolve what they need from the backend, before anything is written. */
+export async function prepareMeasureSettings(
+  client: BwClient,
+  kind: 'rkf' | 'ckf',
+  provider: () => Promise<string>,
+  settings: MeasureSettings
+): Promise<PreparedMeasureSettings> {
+  const props = settings.properties;
+  for (const [key, why] of Object.entries(MEASURE_PROPERTIES_REFUSED)) {
+    if (props && (props as Record<string, unknown>)[key] !== undefined) {
+      throw new Error(`properties.${key} does not apply to a reusable key figure: ${why}.`);
+    }
+  }
+  if (settings.folder !== undefined && typeof settings.folder !== 'string') {
+    throw new Error('folder must be a string.');
+  }
+  const folder = settings.folder ? await resolveKeyFigureFolder(client, await provider(), kind, settings.folder) : settings.folder;
+  const requests = (['currency', 'unit'] as const).flatMap((kind) => {
+    const spec = props?.[`${kind}_conversion`];
+    return spec ? [{ kind, spec }] : [];
+  });
+  const conversions: PreparedConversions =
+    requests.length > 0 ? await prepareConversions(client, await provider(), requests) : { elements: new Map(), definitions: [] };
+  if (props) {
+    // Refuses unknown keys and invalid values here instead of after the component exists.
+    const probe = measureProbeMember(kind);
+    applyMemberProperties(probe, props, probe, conversions.elements);
+  }
+  return { settings: { ...settings, folder }, conversions };
+}
+
+const measureProbeMember = (kind: 'rkf' | 'ckf'): string =>
+  `<Qry:members xsi:type="Qry:${kind === 'ckf' ? 'MemberFormula' : 'MemberSelection'}" id="PROBE"><Qry:description/><Qry:calculation/><Qry:signInversion/><Qry:hidden/><Qry:scaling/><Qry:decimals/></Qry:members>`;
+
+/** The member element of the main component, which carries what the key figure shows. */
+function mainMember(doc: string): { start: number; end: number; xml: string } {
+  const mainStart = doc.indexOf('<Qry:mainComponent');
+  if (mainStart === -1) throw new Error('Document has no <Qry:mainComponent>.');
+  const m = /<Qry:member\b[^>]*>[\s\S]*?<\/Qry:member>/.exec(doc.slice(mainStart));
+  if (!m) throw new Error('Document has no <Qry:member> in the main component.');
+  return { start: mainStart + m.index, end: mainStart + m.index + m[0].length, xml: m[0] };
+}
+
+/** Apply folder and member properties to the document of a reusable key figure. */
+export function applyMeasureSettings(doc: string, prepared: PreparedMeasureSettings, applied: string[]): string {
+  const { settings, conversions } = prepared;
+  let next = doc;
+  if (settings.folder !== undefined) {
+    const mainStart = next.indexOf('<Qry:mainComponent');
+    if (mainStart === -1) throw new Error('Document has no <Qry:mainComponent>.');
+    const openEnd = next.indexOf('>', mainStart);
+    let open = next.slice(mainStart, openEnd).replace(/\sfolder="[^"]*"/, '');
+    if (settings.folder) open += ` folder="${escapeXml(settings.folder)}"`;
+    next = next.slice(0, mainStart) + open + next.slice(openEnd);
+    applied.push(settings.folder ? `folder set to "${settings.folder}"` : 'taken out of its folder');
+  }
+  if (settings.properties) {
+    const props = settings.properties;
+    const touchesConversions = props.currency_conversion !== undefined || props.unit_conversion !== undefined;
+    const before = touchesConversions ? conversionVariableIds(next) : undefined;
+    const member = mainMember(next);
+    // The member helpers work on the element name a structure uses.
+    const asStructureMember =
+      '<Qry:members' + member.xml.slice('<Qry:member'.length, -'</Qry:member>'.length) + '</Qry:members>';
+    const updated = applyMemberProperties(asStructureMember, props, next, conversions.elements);
+    const back = '<Qry:member' + updated.slice('<Qry:members'.length, -'</Qry:members>'.length) + '</Qry:member>';
+    next = next.slice(0, member.start) + back + next.slice(member.end);
+    next = embedVariableDefinitions(next, conversions.definitions);
+    if (before) next = dropUnusedConversionVariables(next, before);
+    applied.push(`properties set: ${Object.keys(props).join(', ')}`);
+  }
+  return next;
+}
+
+// ── Base and restrictions of a reusable restricted key figure ───────────────
+
+/**
+ * A restriction of a reusable RKF: fixed values checked against the InfoProvider
+ * (`characteristic`), or the form a structure member takes (`infoobject`), which also
+ * holds variables.
+ */
+export type RkfRestrictionInput = (RkfRestriction | KeyFigureRestriction) & {
+  /** Keep the restriction when the query is filtered or drilled down by the characteristic. */
+  constant_selection?: boolean;
+};
+
+const isMemberForm = (r: RkfRestrictionInput): r is KeyFigureRestriction & { constant_selection?: boolean } =>
+  typeof (r as KeyFigureRestriction).infoobject === 'string' && (r as KeyFigureRestriction).infoobject !== '';
+
+const restrictionCharacteristic = (r: RkfRestrictionInput): string =>
+  (isMemberForm(r) ? r.infoobject : ((r as RkfRestriction).characteristic ?? '')).toUpperCase();
+
+export function checkRkfRestrictions(restrictions: RkfRestrictionInput[]): void {
+  const seen = new Set<string>();
+  for (const r of restrictions) {
+    const characteristic = restrictionCharacteristic(r);
+    if (!characteristic) throw new Error('Each restriction requires a characteristic (or infoobject).');
+    if (seen.has(characteristic)) throw new Error(`Characteristic '${characteristic}' is restricted twice; pass one entry per characteristic.`);
+    seen.add(characteristic);
+    if (isMemberForm(r)) {
+      if ((r as unknown as RkfRestriction).characteristic) {
+        throw new Error(`Restriction on '${characteristic}': pass either characteristic or infoobject, not both.`);
+      }
+      continue;
+    }
+    const legacy = r as RkfRestriction;
+    if (!Array.isArray(legacy.values) || legacy.values.length === 0) {
+      throw new Error(`Restriction on '${characteristic}' requires a non-empty values array.`);
+    }
+    for (const v of legacy.values as RkfRestrictionValue[]) {
+      if (!v.low) throw new Error(`Restriction on '${characteristic}' has a value without 'low'.`);
+      if ((legacy.operator ?? 'Equal') === 'Between' && !v.high) {
+        throw new Error(`Between restriction on '${characteristic}' requires 'high' for every value.`);
+      }
+    }
+  }
+}
+
+export interface PreparedRkfRestrictions {
+  groupsXml: string;
+  definitions: ResolvedVariable[];
+  count: number;
+}
+
+/** Validate the restrictions and build their groups; nothing is written. */
+export async function prepareRkfRestrictions(
+  client: BwClient,
+  provider: string,
+  restrictions: RkfRestrictionInput[]
+): Promise<PreparedRkfRestrictions> {
+  checkRkfRestrictions(restrictions);
+  const memberForm = restrictions.filter(isMemberForm);
+  const variables = await resolveRestrictionVariables(client, memberForm);
+  await resolveRestrictionNodes(client, provider, memberForm);
+  const parts: string[] = [];
+  for (const r of restrictions) {
+    const characteristic = restrictionCharacteristic(r);
+    const constant = r.constant_selection ? ' constantSelection="true"' : '';
+    if (isMemberForm(r)) {
+      const { constant_selection: _constant, ...restriction } = r;
+      const group = buildRestrictionGroups([restriction], variables).trim();
+      parts.push(group.replace(/^<Qry:groups\b/, `<Qry:groups${constant}`));
+      continue;
+    }
+    const legacy = r as RkfRestriction;
+    const operator = legacy.operator ?? 'Equal';
+    const tokens: string[] = [];
+    for (const v of legacy.values as RkfRestrictionValue[]) {
+      const validated = await validateValue(client, characteristic, provider, v.low, operator === 'Between' ? v.high : undefined);
+      tokens.push(buildRestrictionToken(operator, legacy.exclude === true, validated));
+    }
+    parts.push(`<Qry:groups${constant} infoObject="${characteristic}">${tokens.join('')}</Qry:groups>`);
+  }
+  return { groupsXml: parts.join(''), definitions: variables.definitions, count: restrictions.length };
+}
+
+export interface PreparedRkfBase {
+  groupXml: string;
+  label: string;
+  component?: { uid: string; xml: string };
+}
+
+const MEASURE_SUBCOMPONENT_RE =
+  /<Qry:subComponents\b[^>]*?xsi:type="Qry:(?:RestrictedMeasure|CalculatedMeasure)"[^>]*>/g;
+
+/** Technical names of the key figures a component document embeds. */
+function embeddedMeasureNames(body: string): string[] {
+  return [...body.matchAll(MEASURE_SUBCOMPONENT_RE)]
+    .map((m) => m[0].match(/\btechnicalName="([^"]+)"/)?.[1])
+    .filter((n): n is string => !!n);
+}
+
+async function readMeasureDocument(client: BwClient, technicalName: string): Promise<string> {
+  const kind = await resolveComponentKind(client, technicalName);
+  const { body } = await client.get(
+    `/sap/bw/modeling/${kind}/${bwSeg(technicalName.toLowerCase())}/a`,
+    kind === 'ckf' ? ckfAccept() : rkfAccept()
+  );
+  return body;
+}
+
+/**
+ * Refuse a base that leads back to the key figure itself. The backend reports such a
+ * cycle as an error and stores the key figure nevertheless.
+ */
+async function assertNoCycle(client: BwClient, ownName: string, baseName: string, baseBody: string): Promise<void> {
+  const seen = new Set<string>([baseName]);
+  let pending = embeddedMeasureNames(baseBody);
+  for (let depth = 0; depth < 20 && pending.length > 0; depth++) {
+    const next: string[] = [];
+    for (const name of pending) {
+      if (name === ownName) {
+        throw new Error(`'${baseName}' is itself built on '${ownName}': basing '${ownName}' on it would be a cycle.`);
+      }
+      if (seen.has(name)) continue;
+      seen.add(name);
+      next.push(...embeddedMeasureNames(await readMeasureDocument(client, name)));
+    }
+    pending = next;
+  }
+}
+
+/** Resolve the key figure an RKF restricts: a basic key figure or a reusable RKF/CKF. */
+export async function prepareRkfBase(
+  client: BwClient,
+  baseKeyFigure: string | undefined,
+  baseComponent: string | undefined,
+  ownName?: string
+): Promise<PreparedRkfBase | undefined> {
+  if (baseKeyFigure && baseComponent) {
+    throw new Error('Pass either base_key_figure or base_component, not both.');
+  }
+  if (baseKeyFigure) {
+    const kyf = baseKeyFigure.toUpperCase();
+    return {
+      label: kyf,
+      groupXml: `<Qry:groups description="Key Figures" infoObject="1KYFNM"><Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="keyFigure" fromValueDesc="${escapeXml(kyf)}" operator="Equal"><Qry:fromValue><Qry:type>Value</Qry:type><Qry:value>${escapeXml(kyf)}</Qry:value></Qry:fromValue></Qry:tokens></Qry:groups>`,
+    };
+  }
+  if (!baseComponent) return undefined;
+  const name = baseComponent.toUpperCase();
+  if (ownName && name === ownName) throw new Error(`'${name}' cannot be based on itself.`);
+  const body = await readMeasureDocument(client, name);
+  if (ownName) await assertNoCycle(client, ownName, name, body);
+  const main = body.match(/<Qry:mainComponent[\s\S]*<\/Qry:mainComponent>/)?.[0];
+  const uid = main?.match(/\bid="([^"]+)"/)?.[1];
+  if (!main || !uid) throw new Error(`Could not read the definition of component '${name}'.`);
+  const xml = main
+    .replace(/^<Qry:mainComponent/, '<Qry:subComponents')
+    .replace(/<\/Qry:mainComponent>$/, '</Qry:subComponents>')
+    .replace(/<Qry:entityProperties[\s\S]*?<\/Qry:entityProperties>/, '');
+  return {
+    label: name,
+    component: { uid, xml },
+    groupXml: `<Qry:groups description="Key Figures" infoObject="1KYFNM"><Qry:tokens xsi:type="Qry:SelectionTokenForComponent" component="${uid}"/></Qry:groups>`,
+  };
+}
+
+/**
+ * Take out embedded components nothing refers to any more: the previous base, the
+ * variables of replaced restrictions. The backend refuses a document that carries one.
+ */
+function dropUnreferencedSubComponents(doc: string): string {
+  let out = doc;
+  for (let pass = 0; pass < 10; pass++) {
+    const mainStart = out.indexOf('<Qry:mainComponent');
+    if (mainStart === -1) return out;
+    const head = out.slice(0, mainStart);
+    let removed = false;
+    for (const m of head.matchAll(/<Qry:subComponents\b[^>]*>/g)) {
+      const id = m[0].match(/\bid="([^"]+)"/)?.[1];
+      const end = head.indexOf('</Qry:subComponents>', m.index);
+      if (!id || end === -1) continue;
+      const blockEnd = end + '</Qry:subComponents>'.length;
+      const rest = out.slice(0, m.index) + out.slice(blockEnd);
+      if (rest.includes(`"${id}"`)) continue;
+      out = rest;
+      removed = true;
+      break;
+    }
+    if (!removed) return out;
+  }
+  return out;
+}
+
+/**
+ * Write base and restrictions into the member of an RKF document. The restrictions
+ * replace the whole set; without them the existing ones stay.
+ */
+export function applyRkfSelection(
+  doc: string,
+  base: PreparedRkfBase | undefined,
+  restrictions: PreparedRkfRestrictions | undefined
+): string {
+  let next = doc;
+  if (base?.component) next = ensureSubComponent(next, base.component.uid, base.component.xml);
+  if (restrictions) next = embedVariableDefinitions(next, restrictions.definitions);
+  const member = mainMember(next);
+  const { keyFigureGroup, others } = splitMemberGroups(member.xml);
+  const groups = `${base?.groupXml ?? keyFigureGroup ?? ''}${restrictions ? restrictions.groupsXml : others.join('')}`;
+  const stripped = member.xml
+    .replace(/<Qry:groups\b[^>]*?(\/>|>[\s\S]*?<\/Qry:groups>)/g, '')
+    .replace(/<\/Qry:member>$/, `${groups}</Qry:member>`);
+  next = next.slice(0, member.start) + stripped + next.slice(member.end);
+  return dropUnreferencedSubComponents(next);
+}
+
 // ── bw_update_rkf ────────────────────────────────────────────────────────────
 
-export interface UpdateRkfArgs {
+export interface UpdateRkfArgs extends MeasureSettings {
   component_name: string;
   description?: string;
   base_key_figure?: string;
+  /** Reusable RKF or CKF the key figure restricts, in place of a basic key figure. */
+  base_component?: string;
   /** Replaces ALL characteristic restrictions when given. */
-  restrictions?: RkfRestriction[];
+  restrictions?: RkfRestrictionInput[];
   transport_request?: string;
 }
 
@@ -1075,51 +1423,37 @@ function splitMemberGroups(memberXml: string): { keyFigureGroup?: string; others
  */
 export async function bwUpdateRkf(client: BwClient, args: UpdateRkfArgs): Promise<string> {
   if (!args.component_name) throw new Error('component_name is required.');
-  if (args.description === undefined && !args.base_key_figure && !args.restrictions) {
-    throw new Error('Nothing to do: pass description, base_key_figure, and/or restrictions.');
+  const settings: MeasureSettings = { properties: args.properties, folder: args.folder };
+  if (
+    args.description === undefined &&
+    !args.base_key_figure &&
+    !args.base_component &&
+    !args.restrictions &&
+    !hasMeasureSettings(settings)
+  ) {
+    throw new Error(
+      'Nothing to do: pass description, base_key_figure, base_component, restrictions, properties and/or folder.'
+    );
   }
-  for (const r of args.restrictions ?? []) {
-    if (!r.characteristic) throw new Error('Each restriction requires a characteristic.');
-    if (!Array.isArray(r.values) || r.values.length === 0) {
-      throw new Error(`Restriction on '${r.characteristic}' requires a non-empty values array.`);
-    }
-    for (const v of r.values as RkfRestrictionValue[]) {
-      if (!v.low) throw new Error(`Restriction on '${r.characteristic}' has a value without 'low'.`);
-      if ((r.operator ?? 'Equal') === 'Between' && !v.high) {
-        throw new Error(`Between restriction on '${r.characteristic}' requires 'high' for every value.`);
-      }
-    }
-  }
+  if (args.restrictions) checkRkfRestrictions(args.restrictions);
 
   const nameUpper = args.component_name.toUpperCase();
   const path = `/sap/bw/modeling/rkf/${bwSeg(nameUpper.toLowerCase())}/a`;
 
-  // The provider is needed to validate restriction values, and validation must happen
-  // before the document is locked.
-  let groupsXml: string | undefined;
-  if (args.restrictions) {
+  // Everything that needs the backend is resolved before the document is locked.
+  let providerName: string | undefined;
+  const provider = async (): Promise<string> => {
+    if (providerName) return providerName;
     const { body } = await client.get(path, rkfAccept());
-    const provider = body.match(/<Qry:mainComponent\b[^>]*?\bproviderName="([^"]*)"/)?.[1];
-    if (!provider) throw new Error(`Could not determine the InfoProvider of RKF '${nameUpper}'.`);
-    const parts: string[] = [];
-    for (const r of args.restrictions) {
-      const characteristic = r.characteristic.toUpperCase();
-      const operator = r.operator ?? 'Equal';
-      const tokens: string[] = [];
-      for (const v of r.values as RkfRestrictionValue[]) {
-        const validated = await validateValue(
-          client,
-          characteristic,
-          provider,
-          v.low,
-          operator === 'Between' ? v.high : undefined
-        );
-        tokens.push(buildRestrictionToken(operator, r.exclude === true, validated));
-      }
-      parts.push(`<Qry:groups infoObject="${characteristic}">${tokens.join('')}</Qry:groups>`);
-    }
-    groupsXml = parts.join('');
-  }
+    providerName = body.match(/<Qry:mainComponent\b[^>]*?\bproviderName="([^"]*)"/)?.[1];
+    if (!providerName) throw new Error(`Could not determine the InfoProvider of RKF '${nameUpper}'.`);
+    return providerName;
+  };
+  const base = await prepareRkfBase(client, args.base_key_figure, args.base_component, nameUpper);
+  const restrictions = args.restrictions
+    ? await prepareRkfRestrictions(client, await provider(), args.restrictions)
+    : undefined;
+  const preparedSettings = await prepareMeasureSettings(client, 'rkf', provider, settings);
 
   const applied: string[] = [];
   const { messages, document } = await withElementDocument(
@@ -1127,49 +1461,29 @@ export async function bwUpdateRkf(client: BwClient, args: UpdateRkfArgs): Promis
     'rkf',
     nameUpper,
     (doc) => {
-      const mainStart = doc.indexOf('<Qry:mainComponent');
-      if (mainStart === -1) throw new Error('Document has no <Qry:mainComponent>.');
-      const head = doc.slice(0, mainStart);
-      let main = doc.slice(mainStart);
+      applied.length = 0;
+      let next = doc;
 
       if (args.description !== undefined) {
+        const mainStart = next.indexOf('<Qry:mainComponent');
+        if (mainStart === -1) throw new Error('Document has no <Qry:mainComponent>.');
         const descEsc = escapeXml(args.description);
-        main = main
-          .replace(/<Qry:description\b[^>]*?\/>/g, `<Qry:description default="false" value="${descEsc}"/>`)
-          .replace(/(<Qry:entityProperties\b[^>]*?adtCore:description=")[^"]*"/, `$1${descEsc}"`);
+        next =
+          next.slice(0, mainStart) +
+          next
+            .slice(mainStart)
+            .replace(/<Qry:description\b[^>]*?\/>/g, `<Qry:description default="false" value="${descEsc}"/>`)
+            .replace(/(<Qry:entityProperties\b[^>]*?adtCore:description=")[^"]*"/, `$1${descEsc}"`);
         applied.push(`description set to "${args.description}"`);
       }
 
-      if (args.base_key_figure || groupsXml !== undefined) {
-        const memberMatch = main.match(/<Qry:member\b[^>]*?>[\s\S]*?<\/Qry:member>/);
-        if (!memberMatch) throw new Error('Document has no <Qry:member> in the main component.');
-        const memberXml = memberMatch[0];
-        const { keyFigureGroup, others, firstGroupIdx } = splitMemberGroups(memberXml);
-
-        let kyfGroup = keyFigureGroup;
-        if (args.base_key_figure) {
-          const kyf = args.base_key_figure.toUpperCase();
-          kyfGroup = `<Qry:groups description="Key Figures" infoObject="1KYFNM"><Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="keyFigure" fromValueDesc="${escapeXml(kyf)}" operator="Equal"><Qry:fromValue><Qry:type>Value</Qry:type><Qry:value>${escapeXml(kyf)}</Qry:value></Qry:fromValue></Qry:tokens></Qry:groups>`;
-          applied.push(`base key figure set to ${kyf}`);
-        }
-        const keptOthers = groupsXml !== undefined ? '' : others.join('');
-        if (groupsXml !== undefined) {
-          applied.push(`${args.restrictions!.length} restriction(s) replaced the previous set`);
-        }
-
-        // Strip all existing groups and re-emit them where the first one stood, so the
-        // surrounding member properties keep their order.
-        let stripped = memberXml.replace(/<Qry:groups\b[^>]*?(\/>|>[\s\S]*?<\/Qry:groups>)/g, '');
-        const newGroups = `${kyfGroup ?? ''}${keptOthers}${groupsXml ?? ''}`;
-        if (firstGroupIdx === -1) {
-          stripped = stripped.replace(/<\/Qry:member>$/, `${newGroups}</Qry:member>`);
-        } else {
-          stripped = stripped.replace(/<\/Qry:member>$/, `${newGroups}</Qry:member>`);
-        }
-        main = main.replace(memberXml, stripped);
+      if (base || restrictions) {
+        next = applyRkfSelection(next, base, restrictions);
+        if (base) applied.push(`base key figure set to ${base.label}`);
+        if (restrictions) applied.push(`${restrictions.count} restriction(s) replaced the previous set`);
       }
 
-      return head + main;
+      return applyMeasureSettings(next, preparedSettings, applied);
     },
     args.transport_request?.toUpperCase()
   );

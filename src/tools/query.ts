@@ -460,6 +460,8 @@ function parseMemberRecursive(
 
   const decimalsNode = member['Qry:decimals'] as Record<string, unknown> | undefined;
   if (!isDefaultSetting(decimalsNode)) result['decimals'] = Number(decimalsNode!['@_number']);
+  const collision = member['@_formulaCollision'];
+  if (collision !== undefined && collision !== 'none') result['formula_collision'] = String(collision);
   const signInversionNode = member['Qry:signInversion'] as Record<string, unknown> | undefined;
   if (!isDefaultSetting(signInversionNode)) {
     result['signInversion'] = signInversionNode!['@_invert'] === 'true' || signInversionNode!['@_invert'] === true;
@@ -753,6 +755,7 @@ function renderMemberLines(members: unknown[], indent: string, lines: string[]):
       flags.push(`disaggregation=${planning['disaggregation']}${ref ? ` → ${ref}` : ''}`);
     }
     if (m['decimals'] !== undefined) flags.push(`decimals=${m['decimals']}`);
+    if (m['formula_collision']) flags.push(`formula collision=${m['formula_collision']}`);
     const scaling = m['scaling'] as Record<string, unknown> | undefined;
     if (scaling?.['number'] !== undefined) flags.push(`scaling=${scaling['number']}`);
     const calc = m['calculation'] as Record<string, unknown> | undefined;

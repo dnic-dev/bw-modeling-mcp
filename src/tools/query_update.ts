@@ -1987,7 +1987,14 @@ export interface MemberProperties {
   currency_conversion?: MemberConversion | false;
   /** Unit conversion of the member, or false to remove it. */
   unit_conversion?: MemberConversion | false;
+  /**
+   * Formula members only: which formula applies in a cell where this one meets a formula
+   * of the other structure — this one, the other one, or the default order ("none").
+   */
+  formula_collision?: (typeof FORMULA_COLLISIONS)[number];
 }
+
+export const FORMULA_COLLISIONS = ['none', 'this', 'other'] as const;
 
 export interface MemberCalculation {
   /** "Calculate results as" — one of RESULT_AS_VALUES. */
@@ -2025,7 +2032,7 @@ export const SINGLE_VALUES_AS_VALUES = [
 const MEMBER_PROPERTY_KEYS = [
   'decimals', 'hidden', 'sign_inversion', 'exception_aggregation', 'description', 'input_mode',
   'disaggregation', 'disaggregation_reference', 'constant_selection', 'scaling', 'calculation',
-  'currency_conversion', 'unit_conversion',
+  'currency_conversion', 'unit_conversion', 'formula_collision',
 ];
 const CALCULATION_KEYS = ['result_as', 'single_values_as', 'apply_to_result', 'cumulation'];
 
@@ -2495,30 +2502,8 @@ export function switchHierarchyInXml(
   return { xml: out, count };
 }
 
-/**
- * Check hierarchies and nodes before the save. The backend stores an unknown node
- * without a word and saves an unknown hierarchy as an inconsistent query, so both
- * are refused here. The hierarchy is read the way the query editor reads it, which
- * also tells a text node from a value node and gives a value's internal key. A node
- * given without a description takes the node's text, as the modeling tools do. When
- * the hierarchy cannot be read at all, the check is skipped and the backend's own
- * check is left. Returns the target nodes of the hierarchy switches.
- */
-async function checkHierarchyNodes(
-  client: BwClient,
-  queryName: string,
-  kind: StructureKind,
-  ops: KeyFigureOperation[]
-): Promise<Map<KeyFigureOperation, SwitchTargetLookup>> {
-  const switchTargets = new Map<KeyFigureOperation, SwitchTargetLookup>();
-  const switches = ops.filter((op) => op.action === 'switch_hierarchy');
-  const hasNodes = ops.some((op) => (op.restrictions ?? []).some((r) => r.hierarchy && (r.values ?? []).length > 0));
-  if (switches.length === 0 && !hasNodes) return switchTargets;
-
-  const { body } = await client.get(`/sap/bw/modeling/query/${bwSeg(queryName.toLowerCase())}/a`, queryAccept());
-  const doc = stripCheckMarkers(body);
-  const provider = doc.match(/<Qry:mainComponent\b[^>]*?\bproviderName="([^"]+)"/)?.[1] ?? '';
-
+/** Reads hierarchies in the context of a provider and resolves the nodes restrictions name. */
+function hierarchyNodeResolver(client: BwClient, provider: string) {
   const cache = new Map<string, QueryHierarchyIndex | null>();
   const key = (cha: string, hierarchy: string) => `${cha}|${hierarchy.toUpperCase()}`;
   const nodesOf = async (cha: string, hierarchy: string): Promise<QueryHierarchyIndex | null> => {
@@ -2561,9 +2546,8 @@ async function checkHierarchyNodes(
     if (!row) throw new Error(`${where} has no node '${node}'.`);
     return row;
   };
-
-  for (const op of ops) {
-    for (const r of op.restrictions ?? []) {
+  const resolve = async (restrictions: KeyFigureRestriction[]): Promise<void> => {
+    for (const r of restrictions) {
       if (!r.hierarchy) continue;
       const cha = r.infoobject.toUpperCase();
       const nodes = await nodesOf(cha, r.hierarchy);
@@ -2580,7 +2564,49 @@ async function checkHierarchyNodes(
         if (v.description === undefined && row.text) v.description = row.text;
       }
     }
-  }
+  };
+  return { cache, key, nodesOf, resolve };
+}
+
+/**
+ * Check the hierarchy nodes of restrictions against the provider and complete them in place:
+ * external name, internal key, node kind and, where none is given, the node text.
+ */
+export async function resolveRestrictionNodes(
+  client: BwClient,
+  provider: string,
+  restrictions: KeyFigureRestriction[]
+): Promise<void> {
+  await hierarchyNodeResolver(client, provider).resolve(restrictions);
+}
+
+/**
+ * Check hierarchies and nodes before the save. The backend stores an unknown node
+ * without a word and saves an unknown hierarchy as an inconsistent query, so both
+ * are refused here. The hierarchy is read the way the query editor reads it, which
+ * also tells a text node from a value node and gives a value's internal key. A node
+ * given without a description takes the node's text, as the modeling tools do. When
+ * the hierarchy cannot be read at all, the check is skipped and the backend's own
+ * check is left. Returns the target nodes of the hierarchy switches.
+ */
+async function checkHierarchyNodes(
+  client: BwClient,
+  queryName: string,
+  kind: StructureKind,
+  ops: KeyFigureOperation[]
+): Promise<Map<KeyFigureOperation, SwitchTargetLookup>> {
+  const switchTargets = new Map<KeyFigureOperation, SwitchTargetLookup>();
+  const switches = ops.filter((op) => op.action === 'switch_hierarchy');
+  const hasNodes = ops.some((op) => (op.restrictions ?? []).some((r) => r.hierarchy && (r.values ?? []).length > 0));
+  if (switches.length === 0 && !hasNodes) return switchTargets;
+
+  const { body } = await client.get(`/sap/bw/modeling/query/${bwSeg(queryName.toLowerCase())}/a`, queryAccept());
+  const doc = stripCheckMarkers(body);
+  const provider = doc.match(/<Qry:mainComponent\b[^>]*?\bproviderName="([^"]+)"/)?.[1] ?? '';
+
+  const { cache, key, nodesOf, resolve } = hierarchyNodeResolver(client, provider);
+
+  for (const op of ops) await resolve(op.restrictions ?? []);
 
   for (const op of switches) {
     const to = op.to_hierarchy!;
@@ -2972,6 +2998,13 @@ export function applyMemberProperties(memberXml: string, props: MemberProperties
   }
   if (props.constant_selection !== undefined) {
     out = setMemberAttribute(out, 'constSelection', props.constant_selection ? 'true' : 'false');
+  }
+  if (props.formula_collision !== undefined) {
+    if (!FORMULA_COLLISIONS.includes(props.formula_collision)) {
+      throw new Error(`formula_collision must be one of ${FORMULA_COLLISIONS.join(', ')}.`);
+    }
+    if (isSelectionMember(out)) throw new Error('formula_collision applies to a formula member only.');
+    out = setMemberAttribute(out, 'formulaCollision', props.formula_collision);
   }
   return out;
 }

@@ -1,6 +1,14 @@
 import { XMLParser } from 'fast-xml-parser';
 import { BwClient, bwSeg, stripInfoAreaSentinel } from '../bw-client.js';
-import { ckfAccept, rkfAccept, structureAccept, variableAccept, parseExceptionAggregation } from './query.js';
+import {
+  ckfAccept,
+  rkfAccept,
+  structureAccept,
+  variableAccept,
+  parseExceptionAggregation,
+  parseMemberCalculation,
+  parseMemberPlanning,
+} from './query.js';
 import { parseDecimal, userDecimalSeparator, parseDefaultValues } from './variable.js';
 
 // ── XML Parser ───────────────────────────────────────────────────────────────
@@ -229,6 +237,49 @@ function buildDependencies(
   }));
 }
 
+const isTrue = (v: unknown): boolean => v === true || v === 'true';
+
+/** Folder and the display settings of a reusable key figure that differ from the default. */
+function measureSettings(mainComp: Record<string, unknown>, member: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const folder = mainComp['@_folder'];
+  if (folder !== undefined && folder !== '') out['folder'] = String(folder);
+  if (!member) return out;
+  const props: Record<string, unknown> = {};
+  const own = (tag: string): Record<string, unknown> | undefined => {
+    const el = member[`Qry:${tag}`];
+    return el && typeof el === 'object' && !isTrue((el as Record<string, unknown>)['@_default'])
+      ? (el as Record<string, unknown>)
+      : undefined;
+  };
+  const decimals = own('decimals')?.['@_number'];
+  if (decimals !== undefined) props['decimals'] = Number(decimals);
+  const scaling = own('scaling')?.['@_number'];
+  if (scaling !== undefined) props['scaling'] = Number(scaling);
+  const sign = own('signInversion');
+  if (sign && isTrue(sign['@_invert'])) props['sign_inversion'] = true;
+  const hidden = own('hidden')?.['@_type'];
+  if (hidden !== undefined) props['hidden'] = String(hidden);
+  if (isTrue(member['@_constSelection'])) props['constant_selection'] = true;
+  for (const kind of ['currency', 'unit'] as const) {
+    const conversion = own(`${kind}Conversion`);
+    if (!conversion?.['@_type']) continue;
+    const target = conversion['@_target'];
+    props[`${kind}_conversion`] = { type: String(conversion['@_type']), ...(target !== undefined && target !== '' ? { target: String(target) } : {}) };
+  }
+  const planning = parseMemberPlanning(member);
+  if (planning?.['inputMode'] !== undefined && planning['inputMode'] !== 'default') props['input_mode'] = planning['inputMode'];
+  if (planning?.['disaggregation'] !== undefined && planning['disaggregation'] !== 'default') {
+    props['disaggregation'] = planning['disaggregation'];
+  }
+  const calculation = parseMemberCalculation(member['Qry:calculation'] as Record<string, unknown> | undefined);
+  if (calculation) props['calculation'] = calculation;
+  const collision = member['@_formulaCollision'];
+  if (collision !== undefined && collision !== 'none') props['formula_collision'] = String(collision);
+  if (Object.keys(props).length > 0) out['properties'] = props;
+  return out;
+}
+
 // ── bw_get_ckf ───────────────────────────────────────────────────────────────
 
 export async function bwGetCkf(client: BwClient, componentName: string): Promise<string> {
@@ -265,6 +316,7 @@ export async function bwGetCkf(client: BwClient, componentName: string): Promise
       provider_name: providerName,
       component_type: 'CKF',
       ...extractMetadata(mainComp),
+      ...measureSettings(mainComp, member),
       formula,
       formula_tree: formulaTree,
       // null rather than absent, so "standard aggregation" is a stated fact and not a gap.
@@ -304,7 +356,15 @@ export async function bwGetRkf(client: BwClient, componentName: string): Promise
     operator: string;
     exclude: boolean;
     values: string[];
+    high?: string;
+    variable?: string;
+    hierarchy?: string;
+    constant_selection?: boolean;
   }> = [];
+  const variableNames = new Map<string, string>();
+  for (const sc of subComponents) {
+    if (sc['@_xsi:type'] === 'Qry:Variable') variableNames.set(String(sc['@_id']), String(sc['@_technicalName'] ?? sc['@_id']));
+  }
 
   for (const g of groups) {
     const infoObject = (g['@_infoObject'] as string) ?? '';
@@ -333,11 +393,20 @@ export async function bwGetRkf(client: BwClient, componentName: string): Promise
           (fromValue?.['@_internalValue'] as string) ??
           (fromValue?.['Qry:value'] as string) ??
           '';
+        const toValue = token['Qry:toValue'] as Record<string, unknown> | undefined;
+        const isNode = token['@_selectionType'] === 'nodes';
+        // On a hierarchy node the upper bound holds the node's InfoObject, not a value.
+        const high = isNode ? undefined : ((toValue?.['@_internalValue'] as string) ?? (toValue?.['Qry:value'] as string));
+        const variableId = token['@_variable'] as string | undefined;
         filters.push({
           infoObject,
           operator: (token['@_operator'] as string) ?? '',
           exclude: token['@_exclude'] === 'true' || token['@_exclude'] === true,
-          values: internalValue ? [internalValue] : [],
+          values: internalValue ? [String(internalValue)] : [],
+          ...(high !== undefined && high !== '' ? { high: String(high) } : {}),
+          ...(variableId ? { variable: variableNames.get(variableId) ?? variableId } : {}),
+          ...(isNode && token['@_hierarchyName'] ? { hierarchy: String(token['@_hierarchyName']) } : {}),
+          ...(isTrue(g['@_constantSelection']) ? { constant_selection: true } : {}),
         });
       }
     }
@@ -353,6 +422,7 @@ export async function bwGetRkf(client: BwClient, componentName: string): Promise
       provider_name: providerName,
       component_type: 'RKF',
       ...extractMetadata(mainComp),
+      ...measureSettings(mainComp, member),
       base_measure: baseMeasure,
       filters,
       dependency_count: dependencies.length,

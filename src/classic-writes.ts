@@ -57,6 +57,7 @@ export const CLASSIC_WRITE_STATUS: Record<string, ClassicWriteStatus> = {
   bw_update_rkf: { verdict: 'verified' },
   bw_create_ckf: { verdict: 'verified' },
   bw_update_ckf: { verdict: 'verified' },
+  bw_update_key_figure_folders: { verdict: 'verified' },
   bw_create_structure: { verdict: 'verified' },
   bw_update_structure: { verdict: 'verified' },
   bw_set_query_roles: { verdict: 'verified' },

@@ -93,6 +93,7 @@ import { bwListAfoWorkbooks, bwGetAfoWorkbook } from './tools/afo_workbooks.js';
 import { bwSaveAfoWorkbook } from './tools/afo_workbook_save.js';
 import { bwQueryData, bwGetFilterValues, InfoObjectState, VariableInput, DrillOperation } from './tools/reporting.js';
 import { bwGetRoles, bwGetQueryRoles, bwSetQueryRoles, bwGetRoleQueries } from './tools/roles.js';
+import { bwGetKeyFigureFolders, bwUpdateKeyFigureFolders, type UpdateKeyFigureFoldersArgs } from './tools/component_folders.js';
 import { bwGetProcessChain } from './tools/processchain.js';
 import { bwGetProcessVariant } from './tools/processvariant.js';
 import {
@@ -268,6 +269,140 @@ const DTP_FILTER_SCHEMA_PROPS = {
 } as const;
 
 /** Properties of an exception aggregation, shared by the CKF and the query member tools. */
+/** Properties, restrictions and folder of a reusable restricted or calculated key figure. */
+const MEASURE_PROPERTIES = {
+  type: 'object',
+  description:
+    'Display and planning properties of the key figure itself, which every query and structure showing it ' +
+    'starts from. Only the fields given are changed.',
+  properties: {
+    decimals: { type: 'integer', minimum: 0, maximum: 9, description: 'Number of decimal places (0-9).' },
+    scaling: { description: 'Scaling as a power of ten, 0-9 (3 = thousands), or false to restore the default.' },
+    sign_inversion: { type: 'boolean', description: 'Invert the +/- sign.' },
+    hidden: { description: 'Visibility: "hide", "showAlways", "showNever", or false to restore the default.' },
+    constant_selection: { type: 'boolean', description: 'Constant selection on the key figure as a whole.' },
+    calculation: {
+      description:
+        'Local calculation, or false to restore the default: result_as, single_values_as, apply_to_result, ' +
+        'cumulation, with the values of bw_update_query_key_figures.',
+      properties: {
+        result_as: { type: 'string' },
+        single_values_as: { type: 'string' },
+        apply_to_result: { type: 'boolean' },
+        cumulation: { type: 'boolean' },
+      },
+    },
+    input_mode: { description: 'Input readiness in a planning query: "inputReady", "not", or false for the default.' },
+    disaggregation: { description: 'How an entered value is distributed: "copy", "no", or false for the default.' },
+    currency_conversion: {
+      description:
+        'Currency translation, or false to remove it. type names a currency translation type usable on the ' +
+        'InfoProvider; a type that leaves the target open needs target (a currency key) or target_variable ' +
+        '(a variable on 0CURRENCY).',
+      properties: { type: { type: 'string' }, target: { type: 'string' }, target_variable: { type: 'string' } },
+    },
+    unit_conversion: {
+      description:
+        'Unit conversion, or false to remove it. type names a unit conversion type usable on the InfoProvider; ' +
+        'a type that leaves the target open needs target (a unit key) or target_variable (a variable on 0UNIT).',
+      properties: { type: { type: 'string' }, target: { type: 'string' }, target_variable: { type: 'string' } },
+    },
+  },
+} as const;
+
+const RKF_RESTRICTION_ITEM = {
+  type: 'object',
+  description:
+    'One characteristic, in one of two forms. With "characteristic": fixed values under one operator, each ' +
+    'checked against the InfoProvider before anything is written. With "infoobject": the form a structure ' +
+    'member takes, which also holds variables, hierarchy nodes and an operator per value; of these only ' +
+    'hierarchy nodes are checked beforehand.',
+  properties: {
+    characteristic: { type: 'string', description: 'Characteristic to restrict (e.g. "IOBJ_NAME"), with operator, values (low / high) and exclude.' },
+    operator: {
+      type: 'string',
+      enum: ['Equal', 'Between', 'LessThan', 'GreaterThan', 'LessEqual', 'GreaterEqual', 'Contains'],
+      description: 'With characteristic: comparison operator for all values (default "Equal").',
+    },
+    exclude: { type: 'boolean', description: 'With characteristic: exclude the listed values instead of including them.' },
+    infoobject: { type: 'string', description: 'Characteristic to restrict (e.g. "IOBJ_NAME"), with values (value / high / operator / exclude) and variables.' },
+    values: {
+      type: 'array',
+      description:
+        'With characteristic: { "low": "...", "high": "..." }, high only for "Between". With infoobject: ' +
+        '{ "value": "...", "high": "...", "operator": "...", "exclude": true }, and an interval can take its ' +
+        'bounds from variables (variable, offset, high_variable, high_offset).',
+      items: {
+        type: 'object',
+        properties: {
+          low: { type: 'string', description: 'Value, or lower bound of a range (with characteristic).' },
+          value: { type: 'string', description: 'Value, or lower bound of an interval (with infoobject).' },
+          high: { type: 'string', description: 'Upper bound.' },
+          operator: {
+            type: 'string',
+            enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
+            description: 'With infoobject: comparison for a single value (default Equal).',
+          },
+          exclude: { type: 'boolean', description: 'With infoobject: exclude this value.' },
+          variable: { type: 'string', description: 'With infoobject: variable supplying the lower bound of an interval.' },
+          offset: { type: 'integer', description: 'Offset added to variable.' },
+          high_variable: { type: 'string', description: 'With infoobject: variable supplying the upper bound.' },
+          high_offset: { type: 'integer', description: 'Offset added to high_variable.' },
+          node_type: {
+            type: 'string',
+            enum: ['text', 'value'],
+            description:
+              'With hierarchy: which node is meant when the hierarchy holds a text node and a characteristic value of the same name.',
+          },
+        },
+      },
+    },
+    hierarchy: {
+      type: 'string',
+      description:
+        'With infoobject: hierarchy of the characteristic (e.g. "HIERARCHY_NAME"). Each value is then a node of ' +
+        'that hierarchy and restricts to the node and everything below it; intervals and exclusions are not ' +
+        'available for nodes. Also the hierarchy node_variable selects nodes of.',
+    },
+    node_variable: {
+      type: 'string',
+      description:
+        'With infoobject: hierarchy node variable on this characteristic (e.g. "VAR_NAME"); requires hierarchy.',
+    },
+    variables: {
+      type: 'array',
+      description:
+        'With infoobject: variables restricting the characteristic, alone or next to values. They are embedded ' +
+        'in the key figure on save.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
+          operator: {
+            type: 'string',
+            enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+            description: 'Comparison with the variable value (default Equal).',
+          },
+          offset: { type: 'integer', description: 'Offset added to the variable value (e.g. -1).' },
+          exclude: { type: 'boolean', description: 'Exclude the variable value. Only with the operator Equal.' },
+        },
+        required: ['name'],
+      },
+    },
+    constant_selection: {
+      type: 'boolean',
+      description:
+        'Constant selection on this characteristic: the restriction stays as it is when the query is filtered ' +
+        'or drilled down by the characteristic.',
+    },
+  },
+} as const;
+
+const MEASURE_FOLDER_DESCRIPTION =
+  'Name of the folder the key figure is filed under in the list of reusable key figures of its InfoProvider. ' +
+  'The folder must exist for this kind of key figure; bw_get_key_figure_folders lists the folders, ' +
+  'bw_update_key_figure_folders creates them.';
+
 /** One characteristic restriction of a structure member, in a query or in a reusable structure. */
 const MEMBER_RESTRICTION_ITEM = {
   type: 'object',
@@ -3990,6 +4125,13 @@ const TOOL_DEFINITIONS = [
                         cumulation: { type: 'boolean' },
                       },
                     },
+                    formula_collision: {
+                      type: 'string',
+                      enum: ['none', 'this', 'other'],
+                      description:
+                        'Formula members only: which formula applies in a cell where this formula meets a formula of ' +
+                        'the other structure — "this" one, the "other" one, or "none" for the default order.',
+                    },
                   },
                 },
                 parent: {
@@ -5396,6 +5538,62 @@ const TOOL_DEFINITIONS = [
       },
     },
     {
+      name: 'bw_get_key_figure_folders',
+      description:
+        'Read the folders the reusable key figures of an InfoProvider are filed under: for restricted and for ' +
+        'calculated key figures each, the folders with their nesting and the key figures in every folder and ' +
+        'outside of any.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          provider_name: { type: 'string', description: 'Technical name of the InfoProvider (e.g. "PROVIDER_NAME").' },
+        },
+        required: ['provider_name'],
+      },
+    },
+    {
+      name: 'bw_update_key_figure_folders',
+      description:
+        'Create, rename, move or delete the folders the reusable key figures of an InfoProvider are filed under. ' +
+        'Restricted and calculated key figures have separate folders, and a folder name is unique across both. ' +
+        'Deleting a folder moves its key figures and subfolders one level up; renaming keeps them in it. ' +
+        'To file a key figure under a folder, pass folder to bw_update_rkf / bw_update_ckf.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          provider_name: { type: 'string', description: 'Technical name of the InfoProvider (e.g. "PROVIDER_NAME").' },
+          operations: {
+            type: 'array',
+            minItems: 1,
+            description: 'Applied in order and stored together.',
+            items: {
+              type: 'object',
+              properties: {
+                action: { type: 'string', enum: ['create', 'update', 'delete'] },
+                name: {
+                  type: 'string',
+                  description: 'Folder name (e.g. "FOLDER_NAME"): at most 30 characters, stored in upper case.',
+                },
+                kind: {
+                  type: 'string',
+                  enum: ['rkf', 'ckf'],
+                  description: 'create: whether the folder holds restricted or calculated key figures. Taken from parent when one is given.',
+                },
+                description: { type: 'string', description: 'create, update: text shown for the folder.' },
+                parent: {
+                  type: 'string',
+                  description: 'create, update: folder the folder sits in; an empty string is the top level.',
+                },
+                new_name: { type: 'string', description: 'update: new name of the folder.' },
+              },
+              required: ['action', 'name'],
+            },
+          },
+        },
+        required: ['provider_name', 'operations'],
+      },
+    },
+    {
       name: 'bw_get_structure',
       description:
         'Read a global Structure defined at CompositeProvider level. ' +
@@ -5416,9 +5614,10 @@ const TOOL_DEFINITIONS = [
       name: 'bw_create_rkf',
       description:
         'Create one reusable Restricted Key Figure (RKF, TLOGO ELEM) on an InfoProvider. ' +
-        'Built for mass creation: one RKF per call — the agent loops. The RKF is created from a ' +
-        'base key figure plus one or more characteristic restrictions; each restriction value is ' +
-        'validated against the InfoProvider and mapped to its internal key before the write. ' +
+        'Built for mass creation: one RKF per call — the agent loops. The RKF restricts a basic key ' +
+        'figure (base_key_figure) or another reusable RKF or CKF (base_component) by characteristic ' +
+        'restrictions with fixed values or variables, optionally as a constant selection. Everything is ' +
+        'checked before the RKF is created. ' +
         'The RKF is written consistent (no separate activation step). ' +
         'All names must be technical names (e.g. "PROVIDER_NAME", "RKF_NAME", "KYF_NAME", "IOBJ_NAME").',
       inputSchema: {
@@ -5440,45 +5639,19 @@ const TOOL_DEFINITIONS = [
           },
           base_key_figure: {
             type: 'string',
-            description: 'Technical name of the base key figure to restrict (e.g. an amount key figure "KYF_NAME").',
+            description: 'Technical name of the basic key figure to restrict (e.g. "KYF_NAME"). One of base_key_figure and base_component is required.',
+          },
+          base_component: {
+            type: 'string',
+            description: 'Technical name of the reusable RKF or CKF to restrict (e.g. "CKF_NAME"), in place of base_key_figure.',
           },
           restrictions: {
             type: 'array',
-            description: 'Characteristic restrictions applied to the base key figure. At least one is required.',
-            items: {
-              type: 'object',
-              properties: {
-                characteristic: {
-                  type: 'string',
-                  description: 'Technical name of the characteristic to restrict (e.g. "IOBJ_NAME").',
-                },
-                operator: {
-                  type: 'string',
-                  enum: ['Equal', 'Between', 'LessThan', 'GreaterThan', 'LessEqual', 'GreaterEqual', 'Contains'],
-                  description: 'Comparison operator. Defaults to "Equal".',
-                },
-                values: {
-                  type: 'array',
-                  description:
-                    'Restriction values. For "Equal" several values may be given (multiple tokens in the ' +
-                    'same group). For "Between" every value needs both "low" and "high".',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      low: { type: 'string', description: 'The (external) value, or the interval lower bound for "Between".' },
-                      high: { type: 'string', description: 'Interval upper bound; only for operator "Between".' },
-                    },
-                    required: ['low'],
-                  },
-                },
-                exclude: {
-                  type: 'boolean',
-                  description: 'When true, the restriction is an exclusion ("not equal to"). Defaults to false.',
-                },
-              },
-              required: ['characteristic', 'values'],
-            },
+            description: 'Characteristic restrictions applied to the base, one entry per characteristic.',
+            items: RKF_RESTRICTION_ITEM,
           },
+          properties: MEASURE_PROPERTIES,
+          folder: { type: 'string', description: MEASURE_FOLDER_DESCRIPTION },
           info_area: {
             type: 'string',
             description: 'Optional InfoArea (technical name). When omitted, no InfoArea is set.',
@@ -5494,7 +5667,7 @@ const TOOL_DEFINITIONS = [
               'omit for the local package.',
           },
         },
-        required: ['provider_name', 'technical_name', 'description', 'base_key_figure', 'restrictions'],
+        required: ['provider_name', 'technical_name', 'description'],
       },
     },
     {
@@ -5527,6 +5700,8 @@ const TOOL_DEFINITIONS = [
             properties: EXCEPTION_AGGREGATION_PROPS,
             required: ['type'],
           },
+          properties: MEASURE_PROPERTIES,
+          folder: { type: 'string', description: MEASURE_FOLDER_DESCRIPTION },
           info_area: { type: 'string', description: 'InfoArea the CKF is filed under.' },
           package: { type: 'string', description: 'Development package (default "$TMP").' },
           transport_request: { type: 'string', description: 'Transport request to record the CKF in.' },
@@ -5537,7 +5712,8 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_update_ckf',
       description:
-        'Change a reusable Calculated Key Figure. Two call forms: pass "formula" to replace the whole ' +
+        'Change a reusable Calculated Key Figure: its formula, description, display and planning properties ' +
+        'and folder. For the formula there are two call forms: pass "formula" to replace the whole ' +
         'expression, or "operations" for targeted edits that leave the rest of the formula untouched — ' +
         'the usual case being "add another summand to a sum" without having to know or rebuild the ' +
         'existing formula. All operations are applied to one document and written in a single save, so ' +
@@ -5593,6 +5769,8 @@ const TOOL_DEFINITIONS = [
               required: ['action'],
             },
           },
+          properties: MEASURE_PROPERTIES,
+          folder: { type: 'string', description: MEASURE_FOLDER_DESCRIPTION + ' An empty string takes the key figure out of its folder.' },
           transport_request: { type: 'string', description: 'Transport request to record the change in.' },
         },
         required: ['component_name'],
@@ -5601,8 +5779,9 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_update_rkf',
       description:
-        'Change a reusable Restricted Key Figure in place: description, base key figure and/or ' +
-        'restrictions. The UID stays the same, so references from CKFs, structures and queries stay ' +
+        'Change a reusable Restricted Key Figure in place: description, base (a basic key figure or a ' +
+        'reusable RKF/CKF), restrictions, display and planning properties and folder. A base that leads ' +
+        'back to the RKF itself is refused. The UID stays the same, so references from CKFs, structures and queries stay ' +
         'intact — unlike the delete-and-recreate that was the only correction path before, which is ' +
         'impossible once the RKF is referenced anywhere and blocked entirely on tiers where deletion ' +
         'is disabled. "restrictions" replaces the full set of characteristic restrictions when given.',
@@ -5611,38 +5790,17 @@ const TOOL_DEFINITIONS = [
         properties: {
           component_name: { type: 'string', description: 'Technical name of the RKF.' },
           description: { type: 'string', description: 'New description.' },
-          base_key_figure: { type: 'string', description: 'New base key figure InfoObject.' },
+          base_key_figure: { type: 'string', description: 'New base: a basic key figure InfoObject.' },
+          base_component: { type: 'string', description: 'New base: a reusable RKF or CKF (e.g. "CKF_NAME").' },
           restrictions: {
             type: 'array',
             description:
-              'Replaces ALL characteristic restrictions. Every value is validated against the ' +
-              'InfoProvider and mapped to its internal key before anything is written.',
-            items: {
-              type: 'object',
-              properties: {
-                characteristic: { type: 'string', description: 'Characteristic InfoObject to restrict on.' },
-                operator: {
-                  type: 'string',
-                  enum: ['Equal', 'Between', 'LessThan', 'GreaterThan', 'LessEqual', 'GreaterEqual', 'Contains'],
-                  description: 'Comparison operator (default "Equal").',
-                },
-                exclude: { type: 'boolean', description: 'Exclude the listed values instead of including them.' },
-                values: {
-                  type: 'array',
-                  description: 'Values to restrict to. "high" is required for operator "Between".',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      low: { type: 'string', description: 'Value, or lower bound of a range.' },
-                      high: { type: 'string', description: 'Upper bound (operator "Between").' },
-                    },
-                    required: ['low'],
-                  },
-                },
-              },
-              required: ['characteristic', 'values'],
-            },
+              'Replaces ALL characteristic restrictions, one entry per characteristic; an empty list removes them. ' +
+              'Variables no restriction uses any more are taken out of the key figure.',
+            items: RKF_RESTRICTION_ITEM,
           },
+          properties: MEASURE_PROPERTIES,
+          folder: { type: 'string', description: MEASURE_FOLDER_DESCRIPTION + ' An empty string takes the key figure out of its folder.' },
           transport_request: { type: 'string', description: 'Transport request to record the change in.' },
         },
         required: ['component_name'],
@@ -9745,6 +9903,14 @@ async function handleToolCall(
 
       case 'bw_get_structure':
         text = await bwGetStructure(client, args?.component_name as string);
+        break;
+
+      case 'bw_get_key_figure_folders':
+        text = await bwGetKeyFigureFolders(client, args?.provider_name as string);
+        break;
+
+      case 'bw_update_key_figure_folders':
+        text = await bwUpdateKeyFigureFolders(client, args as unknown as UpdateKeyFigureFoldersArgs);
         break;
 
       case 'bw_create_rkf':

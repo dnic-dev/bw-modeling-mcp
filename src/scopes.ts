@@ -73,6 +73,7 @@ const READ_TOOLS = new Set([
   'bw_check_query_component',
   'bw_get_remodeling_request',
   'bw_get_request',
+  'bw_get_key_figure_folders',
   'bw_get_rkf',
   'bw_get_role_queries',
   'bw_get_roles',
