@@ -268,6 +268,119 @@ const DTP_FILTER_SCHEMA_PROPS = {
 } as const;
 
 /** Properties of an exception aggregation, shared by the CKF and the query member tools. */
+/** One characteristic restriction of a structure member, in a query or in a reusable structure. */
+const MEMBER_RESTRICTION_ITEM = {
+  type: 'object',
+  properties: {
+    infoobject: {
+      type: 'string',
+      description: 'Characteristic technical name to restrict (e.g. "IOBJ_NAME").',
+    },
+    hierarchy: {
+      type: 'string',
+      description:
+        'Hierarchy of the characteristic (e.g. "HIERARCHY_NAME"). When set, each value is a ' +
+        'node of that hierarchy, restricting to the node and everything below it: a text node ' +
+        'by its name, or a characteristic value in the tree by its external or internal key. ' +
+        'Intervals and exclusions are not available for nodes. Version and key date stay blank. ' +
+        'Also the hierarchy node_variable selects nodes of.',
+    },
+    node_variable: {
+      type: 'string',
+      description:
+        'Hierarchy node variable (type HierarchyNodes) on this characteristic (e.g. "VAR_NAME"); ' +
+        'requires hierarchy. It is embedded in the query on save.',
+    },
+    variables: {
+      type: 'array',
+      description:
+        'Variables restricting the characteristic, alone or next to values (e.g. the month ' +
+        'before the one entered: offset -1). They are embedded in the query on save. Not for ' +
+        'hierarchy node variables.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
+          operator: {
+            type: 'string',
+            enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
+            description: 'Comparison with the variable value (default Equal).',
+          },
+          offset: { type: 'integer', description: 'Offset added to the variable value (e.g. -1).' },
+          exclude: { type: 'boolean', description: 'If true, the variable value is excluded. Only with the operator Equal.' },
+        },
+        required: ['name'],
+      },
+    },
+    values: {
+      type: 'array',
+      description:
+        'Restriction values (single values with an operator, intervals via "high", exclusions ' +
+        'via "exclude"), or node names when hierarchy is set. An interval can take its bounds ' +
+        'from variables ("variable", "high_variable") with an offset.',
+      items: {
+        type: 'object',
+        properties: {
+          value: {
+            type: 'string',
+            description:
+              'External (display) value (lower bound of an interval). Omitted when "variable" ' +
+              'supplies the lower bound.',
+          },
+          operator: {
+            type: 'string',
+            enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
+            description: 'Comparison for a single value (default Equal). Not on an interval or a node.',
+          },
+          variable: {
+            type: 'string',
+            description: 'Variable supplying the lower bound of an interval instead of "value" (e.g. "VAR_NAME").',
+          },
+          offset: { type: 'integer', description: 'Offset added to "variable" (e.g. -11).' },
+          high_variable: {
+            type: 'string',
+            description: 'Variable supplying the upper bound of an interval instead of "high".',
+          },
+          high_offset: { type: 'integer', description: 'Offset added to "high_variable".' },
+          internal_value: {
+            type: 'string',
+            description: 'Internal value for "value". Defaults to value if omitted.',
+          },
+          node_type: {
+            type: 'string',
+            enum: ['text', 'value'],
+            description:
+              'Only with hierarchy: which node is meant when the hierarchy holds a text node and a ' +
+              'characteristic value of the same name — "text" for the text node, "value" for the ' +
+              'characteristic value in the tree. Without it such a name is refused with both listed.',
+          },
+          description: {
+            type: 'string',
+            description: 'Optional description for "value".',
+          },
+          high: {
+            type: 'string',
+            description: 'Upper bound (external value) of an interval. When set, the restriction becomes "Between".',
+          },
+          high_internal_value: {
+            type: 'string',
+            description: 'Internal value for "high". Defaults to high if omitted.',
+          },
+          high_description: {
+            type: 'string',
+            description: 'Optional description for "high".',
+          },
+          exclude: {
+            type: 'boolean',
+            description: 'If true, this restriction is an exclusion ("not equal").',
+          },
+        },
+      },
+    },
+  },
+  required: ['infoobject'],
+};
+
 const EXCEPTION_AGGREGATION_PROPS = {
   type: {
     type: 'string',
@@ -3353,7 +3466,8 @@ const TOOL_DEFINITIONS = [
         'Modify an existing BW Query layout: add or remove characteristics in the rows, columns, or ' +
         'free-characteristics area, place them at a position, move a characteristic or a structure within ' +
         'an area or to another one without losing its properties, and add or remove references to reusable ' +
-        'structures (a structure is a layout container). All operations are applied in a single save. ' +
+        'structures (a structure is a layout container), turn a referenced structure into one of the query, and ' +
+        'replace a structure of the query with a reusable one. All operations are applied in a single save. ' +
         'All names must be technical names (e.g. "IOBJ_NAME", "STRUCTURE_NAME", "QUERY_NAME").',
       inputSchema: {
         type: 'object',
@@ -3374,14 +3488,21 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['add', 'remove', 'move', 'add_structure', 'remove_structure'],
+                  enum: ['add', 'remove', 'move', 'add_structure', 'remove_structure', 'dereference_structure', 'replace_structure'],
                   description:
                     'add / remove: add a characteristic to a container or remove it from the layout. ' +
                     'move: move a characteristic (infoobject) or a structure of the query (structure) to ' +
                     'another place — within its area with position / before / after, or to another area ' +
                     'with target; its properties, filter and display attributes stay. ' +
                     'add_structure: add a reference to a reusable structure into rows or columns. ' +
-                    'remove_structure: remove a referenced reusable structure.',
+                    'remove_structure: remove a referenced reusable structure. ' +
+                    'dereference_structure: turn the referenced reusable structure (structure_name) into a structure ' +
+                    'of the query itself, which later changes to the reusable one no longer reach. ' +
+                    'replace_structure: put the reusable structure structure_name in the place of a structure of the ' +
+                    'query (structure). Members are paired by position, or by what they show and their text; formulas, ' +
+                    'cells, exceptions and conditions then point at the counterpart. Refused when the query uses a ' +
+                    'member that has none. To save a structure of the query as a new reusable one, use ' +
+                    'bw_create_structure with from_query.',
                 },
                 target: {
                   type: 'string',
@@ -3393,7 +3514,7 @@ const TOOL_DEFINITIONS = [
                 structure: {
                   type: 'string',
                   enum: ['key_figures', 'characteristics'],
-                  description: '"move" only: move the key figure structure or the characteristic structure instead of a characteristic.',
+                  description: '"move": move the key figure structure or the characteristic structure instead of a characteristic. "replace_structure": the structure of the query that is replaced.',
                 },
                 position: {
                   type: 'number',
@@ -3414,8 +3535,8 @@ const TOOL_DEFINITIONS = [
                 structure_name: {
                   type: 'string',
                   description:
-                    'Technical name of the reusable structure (required for "add_structure" / ' +
-                    '"remove_structure", e.g. "STRUCTURE_NAME").',
+                    'Technical name of the reusable structure (required for "add_structure", "remove_structure", ' +
+                    '"dereference_structure" and "replace_structure", e.g. "STRUCTURE_NAME").',
                 },
                 description: {
                   type: 'string',
@@ -3636,7 +3757,8 @@ const TOOL_DEFINITIONS = [
         'sign inversion, input readiness, disaggregation, constant selection, local calculation) and ' +
         'exception aggregation, nest members and place them at a position, and remove members. Restrict members ' +
         'to hierarchy nodes or hierarchy node variables, replace a member\'s restrictions, and move all node ' +
-        'restrictions from one hierarchy to another. All operations are applied in a single save. ' +
+        'restrictions from one hierarchy to another. Duplicate a member, and set the display settings of a ' +
+        'structure of the query (visibility, zero suppression). All operations are applied in a single save. ' +
         'Member operations also apply to a reusable key figure structure referenced via ' +
         'bw_update_query_layout add_structure. ' +
         'All names must be technical names (e.g. "IOBJ_NAME", "CKF_NAME", "QUERY_NAME").',
@@ -3688,6 +3810,8 @@ const TOOL_DEFINITIONS = [
                     'set_member_properties',
                     'set_member_restrictions',
                     'switch_hierarchy',
+                    'duplicate_member',
+                    'set_structure_properties',
                   ],
                   description:
                     'add_key_figure: add a basic key figure (infoobject). add_ckf / add_rkf: add a reference ' +
@@ -3701,8 +3825,23 @@ const TOOL_DEFINITIONS = [
                     'add_selection / add_formula in the same call. set_member_restrictions: replace or remove the characteristic restrictions of ' +
                     'a matched member, keeping its key figure. switch_hierarchy: move every node restriction ' +
                     '(fixed nodes and node variables) from from_hierarchy to to_hierarchy, in the whole ' +
-                    'structure or, with a matcher, in one member. Members are matched at any depth, so a nested ' +
+                    'structure or, with a matcher, in one member. duplicate_member: copy a matched member with ' +
+                    'everything nested under it and place the copy right after it; properties apply to the copy ' +
+                    '(e.g. a new description). set_structure_properties: set visibility and / or suppress_zeros of ' +
+                    'the addressed structure; for a referenced reusable structure these belong to that structure ' +
+                    '(bw_update_structure). Members are matched at any depth, so a nested ' +
                     'child can be targeted too.',
+                },
+                visibility: {
+                  type: 'string',
+                  enum: ['Standard', 'SwitchableViaVariable'],
+                  description:
+                    '"set_structure_properties": which members are shown — "Standard" (all) or ' +
+                    '"SwitchableViaVariable" (chosen at runtime; BW then asks for a technical name on every member).',
+                },
+                suppress_zeros: {
+                  type: 'boolean',
+                  description: '"set_structure_properties": whether the zero suppression of the query applies to the structure.',
                 },
                 infoobject: {
                   type: 'string',
@@ -3906,117 +4045,7 @@ const TOOL_DEFINITIONS = [
                     'replaces the member\'s restriction on that characteristic, and an entry without values, ' +
                     'variables and node_variable removes it. A characteristic can be restricted in only one of the two ' +
                     'structures of a query.',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      infoobject: {
-                        type: 'string',
-                        description: 'Characteristic technical name to restrict (e.g. "IOBJ_NAME").',
-                      },
-                      hierarchy: {
-                        type: 'string',
-                        description:
-                          'Hierarchy of the characteristic (e.g. "HIERARCHY_NAME"). When set, each value is a ' +
-                          'node of that hierarchy, restricting to the node and everything below it: a text node ' +
-                          'by its name, or a characteristic value in the tree by its external or internal key. ' +
-                          'Intervals and exclusions are not available for nodes. Version and key date stay blank. ' +
-                          'Also the hierarchy node_variable selects nodes of.',
-                      },
-                      node_variable: {
-                        type: 'string',
-                        description:
-                          'Hierarchy node variable (type HierarchyNodes) on this characteristic (e.g. "VAR_NAME"); ' +
-                          'requires hierarchy. It is embedded in the query on save.',
-                      },
-                      variables: {
-                        type: 'array',
-                        description:
-                          'Variables restricting the characteristic, alone or next to values (e.g. the month ' +
-                          'before the one entered: offset -1). They are embedded in the query on save. Not for ' +
-                          'hierarchy node variables.',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            name: { type: 'string', description: 'Technical name of the variable (e.g. "VAR_NAME").' },
-                            operator: {
-                              type: 'string',
-                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan'],
-                              description: 'Comparison with the variable value (default Equal).',
-                            },
-                            offset: { type: 'integer', description: 'Offset added to the variable value (e.g. -1).' },
-                            exclude: { type: 'boolean', description: 'If true, the variable value is excluded. Only with the operator Equal.' },
-                          },
-                          required: ['name'],
-                        },
-                      },
-                      values: {
-                        type: 'array',
-                        description:
-                          'Restriction values (single values with an operator, intervals via "high", exclusions ' +
-                          'via "exclude"), or node names when hierarchy is set. An interval can take its bounds ' +
-                          'from variables ("variable", "high_variable") with an offset.',
-                        items: {
-                          type: 'object',
-                          properties: {
-                            value: {
-                              type: 'string',
-                              description:
-                                'External (display) value (lower bound of an interval). Omitted when "variable" ' +
-                                'supplies the lower bound.',
-                            },
-                            operator: {
-                              type: 'string',
-                              enum: ['Equal', 'GreaterEqual', 'GreaterThan', 'LessEqual', 'LessThan', 'ContainsPattern'],
-                              description: 'Comparison for a single value (default Equal). Not on an interval or a node.',
-                            },
-                            variable: {
-                              type: 'string',
-                              description: 'Variable supplying the lower bound of an interval instead of "value" (e.g. "VAR_NAME").',
-                            },
-                            offset: { type: 'integer', description: 'Offset added to "variable" (e.g. -11).' },
-                            high_variable: {
-                              type: 'string',
-                              description: 'Variable supplying the upper bound of an interval instead of "high".',
-                            },
-                            high_offset: { type: 'integer', description: 'Offset added to "high_variable".' },
-                            internal_value: {
-                              type: 'string',
-                              description: 'Internal value for "value". Defaults to value if omitted.',
-                            },
-                            node_type: {
-                              type: 'string',
-                              enum: ['text', 'value'],
-                              description:
-                                'Only with hierarchy: which node is meant when the hierarchy holds a text node and a ' +
-                                'characteristic value of the same name — "text" for the text node, "value" for the ' +
-                                'characteristic value in the tree. Without it such a name is refused with both listed.',
-                            },
-                            description: {
-                              type: 'string',
-                              description: 'Optional description for "value".',
-                            },
-                            high: {
-                              type: 'string',
-                              description: 'Upper bound (external value) of an interval. When set, the restriction becomes "Between".',
-                            },
-                            high_internal_value: {
-                              type: 'string',
-                              description: 'Internal value for "high". Defaults to high if omitted.',
-                            },
-                            high_description: {
-                              type: 'string',
-                              description: 'Optional description for "high".',
-                            },
-                            exclude: {
-                              type: 'boolean',
-                              description: 'If true, this restriction is an exclusion ("not equal").',
-                            },
-                          },
-                        },
-                      },
-                    },
-                    required: ['infoobject'],
-                  },
+                  items: MEMBER_RESTRICTION_ITEM,
                 },
                 from_hierarchy: {
                   type: 'string',
@@ -5622,39 +5651,94 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_create_structure',
       description:
-        'Create a reusable key figure structure on an InfoProvider — the object reporting queries ' +
-        'embed as an axis, so that one definition drives all of them. Members reference a reusable ' +
-        'CKF/RKF or a basic key figure and can carry their own text.',
+        'Create a reusable structure on an InfoProvider — the object reporting queries embed as an ' +
+        'axis, so that one definition drives all of them. A member shows a reusable CKF/RKF or a basic ' +
+        'key figure (optionally restricted), calculates a formula from other members, or is a selection ' +
+        'on characteristics alone; a structure of such selections serves as the characteristic structure ' +
+        'of a query. With from_query the structure a query defines for itself is saved as the reusable ' +
+        'structure and the query uses it from then on.',
       inputSchema: {
         type: 'object',
         properties: {
-          provider_name: { type: 'string', description: 'InfoProvider the structure is defined on.' },
+          provider_name: {
+            type: 'string',
+            description: 'InfoProvider the structure is defined on. Not needed with from_query: the structure goes on the InfoProvider of that query.',
+          },
           technical_name: { type: 'string', description: 'Technical name of the new structure.' },
           description: { type: 'string', description: 'Description of the structure.' },
           members: {
             type: 'array',
-            description: 'Members, in display order. Can be added later with bw_update_structure.',
+            description:
+              'Members, in display order. Can be added later with bw_update_structure. Each member takes one of ' +
+              'component_name, key_figure or formula; restrictions alone make a selection member without a key figure.',
             items: {
               type: 'object',
               properties: {
                 component_name: { type: 'string', description: 'Reusable CKF/RKF the member shows.' },
                 key_figure: { type: 'string', description: 'Basic key figure InfoObject the member shows.' },
-                description: { type: 'string', description: 'Member text (defaults to the referenced name).' },
+                formula: {
+                  type: 'object',
+                  description:
+                    'Formula the member calculates, with the node shape of bw_update_query_key_figures add_formula. ' +
+                    'A member operand ({ "type": "member", "description": "..." } or "member_id") and a component ' +
+                    'operand name members of this structure that precede the formula in the list.',
+                },
+                exception_aggregation: {
+                  type: 'object',
+                  description: 'Exception aggregation of a formula member: { "type": "AVG", "reference_characteristic": "IOBJ_NAME" }.',
+                  properties: EXCEPTION_AGGREGATION_PROPS,
+                },
+                restrictions: {
+                  type: 'array',
+                  description:
+                    'Characteristic restrictions of the member, one entry per characteristic. With component_name or ' +
+                    'key_figure they narrow that key figure; on their own they make a selection member. Variables ' +
+                    'named here are embedded in the structure.',
+                  items: MEMBER_RESTRICTION_ITEM,
+                },
+                description: {
+                  type: 'string',
+                  description: 'Member text (defaults to the referenced name). Required for a formula or selection member.',
+                },
                 properties: { type: 'object', description: 'Display and planning properties of the member.' },
               },
             },
+          },
+          from_query: {
+            type: 'string',
+            description:
+              'Technical name of a query (e.g. "QUERY_NAME") whose own structure is saved as this reusable structure, ' +
+              'members and display settings included. The query then uses the new structure in its place, and its ' +
+              'formulas, cells, exceptions and conditions follow. Not together with members.',
+          },
+          query_structure: {
+            type: 'string',
+            enum: ['key_figures', 'characteristics'],
+            description: 'With from_query: which structure of the query is taken (default "key_figures").',
+          },
+          visibility: {
+            type: 'string',
+            enum: ['Standard', 'SwitchableViaVariable'],
+            description:
+              'Which members are shown: "Standard" (all, the default) or "SwitchableViaVariable" (chosen at runtime; ' +
+              'BW then asks for a technical name on every member).',
+          },
+          suppress_zeros: {
+            type: 'boolean',
+            description: 'Whether the zero suppression of a query applies to this structure (default true).',
           },
           info_area: { type: 'string', description: 'InfoArea the structure is filed under.' },
           package: { type: 'string', description: 'Development package (default "$TMP").' },
           transport_request: { type: 'string', description: 'Transport request to record the structure in.' },
         },
-        required: ['provider_name', 'technical_name', 'description'],
+        required: ['technical_name', 'description'],
       },
     },
     {
       name: 'bw_update_structure',
       description:
-        'Change a reusable structure: add, remove or re-configure members. The change reaches every ' +
+        'Change a reusable structure: add, remove, duplicate or re-configure members, and set its display ' +
+        'settings (visibility, zero suppression). The change reaches every ' +
         'query that embeds the structure — which is the point, and the reason this goes at the ' +
         'structure itself rather than through one query that happens to use it. All operations are ' +
         'applied to one document and written in a single save.',
@@ -5663,30 +5747,62 @@ const TOOL_DEFINITIONS = [
         properties: {
           component_name: { type: 'string', description: 'Technical name of the structure.' },
           description: { type: 'string', description: 'New description of the structure itself.' },
+          visibility: {
+            type: 'string',
+            enum: ['Standard', 'SwitchableViaVariable'],
+            description:
+              'Which members are shown: "Standard" (all) or "SwitchableViaVariable" (chosen at runtime; BW then asks ' +
+              'for a technical name on every member).',
+          },
+          suppress_zeros: {
+            type: 'boolean',
+            description: 'Whether the zero suppression of a query applies to this structure.',
+          },
           operations: {
             type: 'array',
-            description: 'Member operations, applied in order.',
+            description: 'Member operations, applied in order. Optional when only description, visibility or suppress_zeros change.',
             items: {
               type: 'object',
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['add_member', 'remove_member', 'set_member_properties'],
+                  enum: ['add_member', 'remove_member', 'set_member_properties', 'duplicate_member'],
                   description:
-                    'add_member: insert a member showing component_name or key_figure. remove_member / ' +
-                    'set_member_properties: act on an existing member, matched by member_id, description ' +
+                    'add_member: insert a member — one of component_name, key_figure or formula, or restrictions ' +
+                    'alone for a selection member without a key figure. remove_member / set_member_properties / ' +
+                    'duplicate_member: act on an existing member, matched by member_id, description ' +
                     'or component_name. set_member_properties changes properties, moves the member ' +
-                    '(position / parent), or both — at least one of the three is required.',
+                    '(position / parent), or both — at least one of the three is required. duplicate_member ' +
+                    'copies the member with everything nested under it and places the copy right after it; ' +
+                    'properties apply to the copy (e.g. a new description).',
                 },
                 component_name: { type: 'string', description: 'Reusable CKF/RKF the member shows, or matches on.' },
                 key_figure: { type: 'string', description: 'Basic key figure the member shows (add_member).' },
+                formula: {
+                  type: 'object',
+                  description:
+                    'add_member: formula the member calculates, with the node shape of bw_update_query_key_figures ' +
+                    'add_formula. Member and component operands name members of this structure.',
+                },
+                exception_aggregation: {
+                  type: 'object',
+                  description: 'add_member: exception aggregation of a formula member.',
+                  properties: EXCEPTION_AGGREGATION_PROPS,
+                },
+                restrictions: {
+                  type: 'array',
+                  description:
+                    'add_member: characteristic restrictions, one entry per characteristic. With component_name or ' +
+                    'key_figure they narrow that key figure; on their own they make a selection member (description required).',
+                  items: MEMBER_RESTRICTION_ITEM,
+                },
                 member_id: { type: 'string', description: 'Member id — the unambiguous matcher.' },
                 description: { type: 'string', description: 'Member text (set on add, matches on the others).' },
                 properties: {
                   type: 'object',
                   description:
                     'Display and planning properties. Only the fields given are changed. Optional on ' +
-                    'set_member_properties when position or parent is given.',
+                    'set_member_properties when position or parent is given. On duplicate_member they apply to the copy.',
                 },
                 parent: {
                   type: 'string',
@@ -5708,7 +5824,7 @@ const TOOL_DEFINITIONS = [
           },
           transport_request: { type: 'string', description: 'Transport request to record the change in.' },
         },
-        required: ['component_name', 'operations'],
+        required: ['component_name'],
       },
     },
     {

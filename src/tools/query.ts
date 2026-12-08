@@ -547,6 +547,7 @@ function parseDimElement(
       description: ((elem['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
       reusable: elem['@_reusable'] === 'true' || elem['@_reusable'] === true,
       suppressZeros: elem['@_suppressZeros'] === 'true' || elem['@_suppressZeros'] === true,
+      visibility: (elem['Qry:visibility'] as string | undefined) ?? 'Standard',
       memberCount,
       members,
     };
@@ -913,7 +914,15 @@ function renderQueryText(q: Record<string, unknown>): string {
   };
 
   const dimLine = (d: Record<string, unknown>) => {
-    lines.push(`    ${dimLabel(d)}  ${s(d['description'])}  [${s(d['type'])}]`);
+    const structureFlags: string[] = [];
+    if (d['type'] === 'CustomDimension') {
+      if (d['reusable']) structureFlags.push('reusable');
+      if (d['visibility'] && d['visibility'] !== 'Standard') structureFlags.push(`visibility=${s(d['visibility'])}`);
+      if (d['suppressZeros'] === false) structureFlags.push('zero suppression off');
+    }
+    lines.push(
+      `    ${dimLabel(d)}  ${s(d['description'])}  [${s(d['type'])}]${structureFlags.length > 0 ? '  ' + structureFlags.join('  ') : ''}`
+    );
     if (d['hierarchy']) lines.push(`      ${formatDimHierarchy(d['hierarchy'] as DimHierarchy)}`);
     const accessSettings = (d['accessSettings'] as string[]) ?? [];
     if (accessSettings.length > 0) lines.push(`      Value access: ${accessSettings.join(', ')}`);

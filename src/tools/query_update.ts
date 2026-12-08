@@ -849,15 +849,15 @@ function buildLayoutDimension(container: string, vid: string, iobj: string, desc
 }
 
 export interface LayoutOperation {
-  action: 'add' | 'remove' | 'move' | 'add_structure' | 'remove_structure';
+  action: 'add' | 'remove' | 'move' | 'add_structure' | 'remove_structure' | 'dereference_structure' | 'replace_structure';
   /** Container for add / add_structure (free only for characteristics); for move the area to move to. */
   target?: 'rows' | 'columns' | 'free';
   /** Characteristic technical name (add / remove / move). */
   infoobject?: string;
   description?: string;
-  /** Reusable structure technical name (add_structure / remove_structure). */
+  /** Reusable structure technical name (add_structure / remove_structure / dereference_structure; replace_structure: the one put in place). */
   structure_name?: string;
-  /** move: a structure of the query instead of a characteristic. */
+  /** move: a structure of the query instead of a characteristic. replace_structure: the structure of the query that is replaced. */
   structure?: 'key_figures' | 'characteristics';
   /** add / move: 1-based place in the target area; past the end appends. */
   position?: number;
@@ -1011,10 +1011,17 @@ export async function bwUpdateQueryLayout(
       if (!op.target || !['rows', 'columns'].includes(op.target)) {
         throw new Error('add_structure requires a target of rows or columns.');
       }
-    } else if (op.action === 'remove_structure') {
-      if (!op.structure_name) throw new Error('remove_structure requires a structure_name.');
+    } else if (op.action === 'remove_structure' || op.action === 'dereference_structure') {
+      if (!op.structure_name) throw new Error(`${op.action} requires a structure_name.`);
+    } else if (op.action === 'replace_structure') {
+      if (!op.structure_name) throw new Error('replace_structure requires the structure_name of the reusable structure to put in place.');
+      if (!op.structure || !['key_figures', 'characteristics'].includes(op.structure)) {
+        throw new Error('replace_structure requires structure ("key_figures" or "characteristics"): the structure of the query to replace.');
+      }
     } else {
-      throw new Error(`Invalid action '${op.action}' (expected add, remove, move, add_structure, or remove_structure).`);
+      throw new Error(
+        `Invalid action '${op.action}' (expected add, remove, move, add_structure, remove_structure, dereference_structure, or replace_structure).`
+      );
     }
   }
 
@@ -1022,10 +1029,11 @@ export async function bwUpdateQueryLayout(
   // but structure resolution needs HTTP GETs. Each distinct structure is fetched once.
   const resolvedStructures = new Map<string, ResolvedStructure>();
   for (const op of ops) {
-    if (op.action === 'add_structure') {
-      const key = `${op.target}:${op.structure_name!.toLowerCase()}`;
+    if (op.action === 'add_structure' || op.action === 'replace_structure') {
+      const target = op.action === 'add_structure' ? (op.target as 'rows' | 'columns') : 'rows';
+      const key = `${target}:${op.structure_name!.toLowerCase()}`;
       if (!resolvedStructures.has(key)) {
-        resolvedStructures.set(key, await resolveStructure(client, op.structure_name!, op.target as 'rows' | 'columns'));
+        resolvedStructures.set(key, await resolveStructure(client, op.structure_name!, target));
       }
     }
   }
@@ -1141,6 +1149,20 @@ export async function bwUpdateQueryLayout(
           if (!stillUsed) doc = removeSubComponentById(doc, id);
         }
         summary.push(`remove structure ${nameUpper} from ${struct.container}`);
+      } else if (op.action === 'dereference_structure') {
+        const nameUpper = op.structure_name!.toUpperCase();
+        const struct = findReusableStructureContainer(doc, nameUpper);
+        if (!struct) throw new Error(`Reusable structure '${nameUpper}' is not present in the query layout.`);
+        doc = dereferenceStructure(doc, struct);
+        summary.push(`structure ${nameUpper} turned into a structure of the query`);
+      } else if (op.action === 'replace_structure') {
+        const resolved = resolvedStructures.get(`rows:${op.structure_name!.toLowerCase()}`)!;
+        const struct = findStructure(doc, op.structure!);
+        if (!struct) {
+          throw new Error(`replace_structure: the query has no ${op.structure === 'key_figures' ? 'key figure' : 'characteristic'} structure.`);
+        }
+        doc = replaceStructure(doc, struct, resolved);
+        summary.push(`replace the ${op.structure === 'key_figures' ? 'key figure' : 'characteristic'} structure with ${resolved.technicalName}`);
       }
     }
     return doc;
@@ -2058,7 +2080,13 @@ export interface KeyFigureOperation {
     | 'remove_member'
     | 'set_member_properties'
     | 'set_member_restrictions'
-    | 'switch_hierarchy';
+    | 'switch_hierarchy'
+    | 'duplicate_member'
+    | 'set_structure_properties';
+  /** set_structure_properties: "Standard" or "SwitchableViaVariable". */
+  visibility?: string;
+  /** set_structure_properties: whether zero suppression of the query applies to the structure. */
+  suppress_zeros?: boolean;
   /** Hierarchy whose node restrictions are moved (switch_hierarchy). */
   from_hierarchy?: string;
   /** Hierarchy the node restrictions are moved to (switch_hierarchy). */
@@ -2598,7 +2626,7 @@ async function checkHierarchyNodes(
 }
 
 /** Build a selection member of a characteristic structure, the form the modeling tools write. */
-function buildSelectionMember(
+export function buildSelectionMember(
   vid: string,
   descEsc: string,
   restrictions: KeyFigureRestriction[],
@@ -3027,6 +3055,197 @@ export function walkMembers(xml: string, base = 0, parentId?: string): MatchedMe
 }
 
 /**
+ * Copy a member element, with everything nested in it, under fresh virtual ids. References
+ * inside the copy to a member that was copied along (a formula operand, the target of an
+ * inverse formula) follow to the copy; references to members outside stay as they are.
+ */
+export function copyMemberElement(memberXml: string, doc: string): { xml: string; id: string; count: number } {
+  const tag = memberXml.match(/^<Qry:(members|childMembers|childFormulas)\b/)?.[1];
+  if (!tag) throw new Error('Not a member element.');
+  const selfId = memberIdentity(memberXml).id;
+  const inner = memberXml.endsWith('/>')
+    ? ''
+    : memberXml.slice(memberXml.indexOf('>') + 1, memberXml.length - `</Qry:${tag}>`.length);
+  const ids = [selfId, ...walkMembers(inner).map((m) => m.id)].filter((id) => id !== '');
+  let next = Number(allocateVirtualId(doc + memberXml).slice('!VIRTUAL-'.length));
+  let xml = memberXml;
+  let copyId = '';
+  for (const old of ids) {
+    const fresh = `!VIRTUAL-${next++}`;
+    if (old === selfId) copyId = fresh;
+    xml = xml.split(`"${old}"`).join(`"${fresh}"`).split(`>${old}<`).join(`>${fresh}<`);
+  }
+  return { xml, id: copyId, count: ids.length };
+}
+
+export const STRUCTURE_VISIBILITIES = ['Standard', 'SwitchableViaVariable'];
+
+export interface StructureSettings {
+  /** "Standard", or "SwitchableViaVariable": the members shown are chosen at runtime. */
+  visibility?: string;
+  /** Whether zero suppression of the query applies to this structure. */
+  suppress_zeros?: boolean;
+}
+
+/**
+ * Set the display settings of a structure on its element — the main component of a
+ * reusable structure, or the rows / columns element of a structure local to a query.
+ */
+export function applyStructureSettings(element: string, settings: StructureSettings): string {
+  const openEnd = element.indexOf('>');
+  let open = element.slice(0, openEnd);
+  let rest = element.slice(openEnd);
+  if (settings.suppress_zeros !== undefined) {
+    const value = settings.suppress_zeros ? 'true' : 'false';
+    open = /\bsuppressZeros="[^"]*"/.test(open)
+      ? open.replace(/\bsuppressZeros="[^"]*"/, `suppressZeros="${value}"`)
+      : `${open.replace(/\/$/, '')} suppressZeros="${value}"${open.endsWith('/') ? '/' : ''}`;
+  }
+  const insertOwn = (xml: string): void => {
+    const at = rest.search(/<Qry:(?:variable|members)\b/);
+    const closing = rest.lastIndexOf('</Qry:');
+    const offset = at >= 0 ? at : closing;
+    if (offset < 0) throw new Error('The structure element is empty and cannot take display settings.');
+    rest = rest.slice(0, offset) + xml + rest.slice(offset);
+  };
+  if (settings.visibility !== undefined) {
+    const literal = settingLiteral('visibility', settings.visibility, STRUCTURE_VISIBILITIES);
+    const el = `<Qry:visibility>${literal}</Qry:visibility>`;
+    if (/<Qry:visibility>[^<]*<\/Qry:visibility>/.test(rest)) rest = rest.replace(/<Qry:visibility>[^<]*<\/Qry:visibility>/, el);
+    else if (/<Qry:visibility\/>/.test(rest)) rest = rest.replace(/<Qry:visibility\/>/, el);
+    else insertOwn(el);
+  }
+  return open + rest;
+}
+
+/** What identifies a member across two versions of a structure: what it shows and its text. */
+function memberSignature(full: string): string {
+  const own = full.slice(0, memberOwnContentEnd(full));
+  const hint = own.match(/<Qry:defaultHint\b[^>]*>([\s\S]*?)<\/Qry:defaultHint>/)?.[1] ?? '';
+  const type = hint.match(/<Qry:type>([^<]*)<\/Qry:type>/)?.[1] ?? '';
+  const value = hint.match(/<Qry:value>([^<]*)<\/Qry:value>/)?.[1] ?? '';
+  return `${type}:${value}:${memberIdentity(full).description}`;
+}
+
+/** The members of a structure element in document order, nested ones included. */
+function structureElementMembers(element: string): MatchedMember[] {
+  if (element.endsWith('/>')) return [];
+  const inner = element.slice(element.indexOf('>') + 1, element.lastIndexOf('</Qry:'));
+  return walkMembers(inner);
+}
+
+/** Replace ids throughout the document, wherever they are quoted or stand as an element value. */
+export function remapIds(doc: string, ids: Map<string, string>): string {
+  let out = doc;
+  for (const [from, to] of ids) {
+    if (from === to) continue;
+    out = out.split(`"${from}"`).join(`"${to}"`).split(`>${from}<`).join(`>${to}<`);
+  }
+  return out;
+}
+
+/** Remove the subComponents among the candidates that nothing in the document names any more. */
+function dropUnreferencedComponents(doc: string, candidateIds: Iterable<string>): string {
+  let out = doc;
+  for (const id of new Set(candidateIds)) {
+    if (!hasSubComponentId(out, id)) continue;
+    const without = removeSubComponentById(out, id);
+    if (!without.includes(`"${id}"`) && !without.includes(`>${id}<`)) out = without;
+  }
+  return out;
+}
+
+/** Ids of the embedded components a fragment names. */
+function componentIdsIn(doc: string, fragment: string): string[] {
+  const ids: string[] = [];
+  for (const m of doc.matchAll(/<Qry:subComponents\b[^>]*?\bid="([^"]+)"/g)) {
+    if (fragment.includes(`"${m[1]}"`) || fragment.includes(`>${m[1]}<`)) ids.push(m[1]);
+  }
+  return ids;
+}
+
+/**
+ * Turn a reusable structure the query embeds into a structure of the query's own. The
+ * structure and its members get new ids, and everything in the query that named a
+ * member (formulas, cells, exceptions, conditions) follows; the reusable structure
+ * itself stays as it is.
+ */
+export function dereferenceStructure(doc: string, hit: StructureHit): string {
+  const openEnd = hit.element.indexOf('>');
+  const open = hit.element.slice(0, openEnd);
+  if (!/\breusable="true"/.test(open) || !hit.id) {
+    throw new Error('dereference_structure: the structure is already local to the query.');
+  }
+  const ids = new Map<string, string>();
+  let next = Number(allocateVirtualId(doc).slice('!VIRTUAL-'.length));
+  for (const id of [hit.id, ...structureElementMembers(hit.element).map((m) => m.id)]) {
+    if (id !== '' && !ids.has(id)) ids.set(id, `!VIRTUAL-${next++}`);
+  }
+  let rest = hit.element.slice(openEnd);
+  const firstMember = rest.search(/<Qry:members\b/);
+  const head = (firstMember >= 0 ? rest.slice(0, firstMember) : rest).replace(
+    /<Qry:entityProperties\b[^>]*?(?:\/>|>[\s\S]*?<\/Qry:entityProperties>)/,
+    ''
+  );
+  rest = head + (firstMember >= 0 ? rest.slice(firstMember) : '');
+  const local = open.replace(/\breusable="true"/, 'reusable="false"') + rest;
+  return remapIds(doc.slice(0, hit.start) + local + doc.slice(hit.end), ids);
+}
+
+/**
+ * Put a reusable structure in the place of a structure of the query. Members are paired
+ * by position when both hold the same number, otherwise by what they show and their
+ * text; what named an old member then names its counterpart. An old member without a
+ * counterpart is acceptable only while nothing else in the query names it.
+ */
+export function replaceStructure(doc: string, hit: StructureHit, resolved: ResolvedStructure): string {
+  if (hit.id === resolved.structureId) {
+    throw new Error(`replace_structure: the query already uses structure '${resolved.technicalName}' there.`);
+  }
+  if (findContainerByStructureId(doc, resolved.structureId)) {
+    throw new Error(`replace_structure: structure '${resolved.technicalName}' is already present in the query layout.`);
+  }
+  const container = resolved.containerXml
+    .replace(/^<Qry:(?:rows|columns)\b/, `<Qry:${hit.container}`)
+    .replace(/<\/Qry:(?:rows|columns)>$/, `</Qry:${hit.container}>`);
+  const oldMembers = structureElementMembers(hit.element);
+  const newMembers = structureElementMembers(container);
+  const ids = new Map<string, string>();
+  if (hit.id) ids.set(hit.id, resolved.structureId);
+  const taken = new Set<string>();
+  const unmatched: MatchedMember[] = [];
+  oldMembers.forEach((old, idx) => {
+    const samePlace = oldMembers.length === newMembers.length ? newMembers[idx] : undefined;
+    const signature = memberSignature(old.full);
+    const counterpart =
+      samePlace && memberSignature(samePlace.full) === signature
+        ? samePlace
+        : newMembers.find((m) => !taken.has(m.id) && memberSignature(m.full) === signature);
+    if (!counterpart) {
+      unmatched.push(old);
+      return;
+    }
+    taken.add(counterpart.id);
+    ids.set(old.id, counterpart.id);
+  });
+  const outside = doc.slice(0, hit.start) + doc.slice(hit.end);
+  const blocking = unmatched.filter((m) => outside.includes(`"${m.id}"`) || outside.includes(`>${m.id}<`));
+  if (blocking.length > 0) {
+    throw new Error(
+      `replace_structure: structure '${resolved.technicalName}' has no member matching ` +
+        `${blocking.map((m) => `${m.id} (${m.description})`).join('; ')}, and the query still uses ` +
+        `${blocking.length === 1 ? 'it' : 'them'} in a formula, cell, exception or condition. A member matches by what it shows and its text.`
+    );
+  }
+  const candidates = componentIdsIn(doc, hit.element);
+  let out = remapIds(doc.slice(0, hit.start) + container + doc.slice(hit.end), ids);
+  for (const extra of resolved.extraSubComponents) {
+    if (!hasSubComponentId(out, extra.id)) out = insertSubComponent(out, extra.xml);
+  }
+  return dropUnreferencedComponents(out, candidates);
+}
+
+/**
  * Find structure members matching the given criteria, at any depth. member_id
  * takes precedence; otherwise description and/or the CINLink component id must
  * match. Operates on the CustomDimension element string.
@@ -3287,7 +3506,7 @@ export function renderFormulaNode(
  * traced order (see payloads/trace_20260710.log). exceptionAggregation starts empty
  * and is filled in later if requested.
  */
-function buildFormulaMember(vid: string, descEsc: string, formulaXml: string): string {
+export function buildFormulaMember(vid: string, descEsc: string, formulaXml: string): string {
   return `<Qry:members xsi:type="Qry:MemberFormula" id="${vid}">
   ${descriptionEl(descEsc, true)}
   <Qry:defaultHint>
@@ -3406,7 +3625,7 @@ function asTopLevelMember(memberXml: string): string {
 }
 
 /** Rename a member element built as a top-level member into a child member. */
-function asChildMember(memberXml: string): string {
+export function asChildMember(memberXml: string): string {
   return memberXml
     .replace(/^<Qry:members\b/, '<Qry:childMembers')
     .replace(/<\/Qry:members>$/, '</Qry:childMembers>');
@@ -3620,7 +3839,7 @@ async function resolveComponent(
   return { componentId, description, subComponentXml, extraSubComponents };
 }
 
-interface ResolvedStructure {
+export interface ResolvedStructure {
   structureId: string;
   infoObjectName: string;
   technicalName: string;
@@ -3637,7 +3856,7 @@ interface ResolvedStructure {
  * maps 1:1 into the container — nothing is renumbered, no !VIRTUAL ids. If that
  * shape does not hold we stop rather than guess.
  */
-async function resolveStructure(
+export async function resolveStructure(
   client: BwClient,
   structureName: string,
   target: 'rows' | 'columns'
@@ -3765,6 +3984,22 @@ export async function bwUpdateQueryKeyFigures(
       }
       continue;
     }
+    if (op.action === 'duplicate_member') {
+      if (!op.member_id && !op.description && !op.component_name) {
+        throw new Error('duplicate_member requires member_id, description, or component_name.');
+      }
+      if (op.parent !== undefined || op.position !== undefined) {
+        throw new Error('duplicate_member places the copy after the original; move it with set_member_properties.');
+      }
+      continue;
+    }
+    if (op.action === 'set_structure_properties') {
+      if (op.visibility === undefined && op.suppress_zeros === undefined) {
+        throw new Error('set_structure_properties requires visibility or suppress_zeros.');
+      }
+      applyStructureSettings('<Qry:rows></Qry:rows>', { visibility: op.visibility, suppress_zeros: op.suppress_zeros });
+      continue;
+    }
     if (op.action === 'switch_hierarchy') {
       if (!op.from_hierarchy || !op.to_hierarchy) {
         throw new Error('switch_hierarchy requires from_hierarchy and to_hierarchy.');
@@ -3808,7 +4043,8 @@ export async function bwUpdateQueryKeyFigures(
     } else {
       throw new Error(
         `Invalid action '${op.action}' (expected add_key_figure, add_ckf, add_rkf, add_formula, add_selection, ` +
-        `add_structure, remove_member, set_member_properties, set_member_restrictions, or switch_hierarchy).`
+        `add_structure, remove_member, set_member_properties, set_member_restrictions, switch_hierarchy, ` +
+        `duplicate_member, or set_structure_properties).`
       );
     }
   }
@@ -4022,6 +4258,37 @@ export async function bwUpdateQueryKeyFigures(
         summary.push(
           `set restrictions on member ${member.id}${member.description ? ` (${member.description})` : ''}: ${changes.join(', ')}`
         );
+      } else if (op.action === 'duplicate_member') {
+        const { member, cdStart } = resolveOneMember(
+          doc,
+          { member_id: op.member_id, description: op.description, component_name: op.component_name },
+          'duplicate_member',
+          kind
+        );
+        if (member.tag === 'childFormulas') {
+          throw new Error(`duplicate_member: member ${member.id} is an inverse formula and is copied with its formula only.`);
+        }
+        const copy = copyMemberElement(member.full, doc);
+        const copyXml = op.properties ? applyMemberProperties(copy.xml, op.properties, doc, conversions.elements) : copy.xml;
+        doc = doc.slice(0, cdStart + member.end) + '\n' + copyXml + doc.slice(cdStart + member.end);
+        summary.push(
+          `duplicate member ${member.id}${member.description ? ` (${member.description})` : ''}` +
+            (copy.count > 1 ? ` with ${copy.count - 1} nested member(s)` : '')
+        );
+      } else if (op.action === 'set_structure_properties') {
+        const cd = findStructure(doc, kind);
+        const label = kind === 'characteristics' ? 'characteristic' : 'key figure';
+        if (!cd) throw new Error(`set_structure_properties: query has no ${label} structure.`);
+        if (/^<Qry:(?:rows|columns)\b[^>]*\breusable="true"/.test(cd.element)) {
+          throw new Error(
+            `set_structure_properties: the ${label} structure is the reusable structure ` +
+              `'${cd.element.match(/^<[^>]*\btechnicalName="([^"]*)"/)?.[1] ?? ''}'; its display settings belong to that ` +
+              'structure (bw_update_structure) and apply to every query using it.'
+          );
+        }
+        const updated = applyStructureSettings(cd.element, { visibility: op.visibility, suppress_zeros: op.suppress_zeros });
+        doc = doc.slice(0, cd.start) + updated + doc.slice(cd.end);
+        summary.push(`set display settings of the ${label} structure`);
       } else if (op.action === 'switch_hierarchy') {
         const from = op.from_hierarchy!.toUpperCase();
         const to = op.to_hierarchy!.toUpperCase();

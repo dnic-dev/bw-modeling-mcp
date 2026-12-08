@@ -482,6 +482,8 @@ export async function bwGetStructure(client: BwClient, componentName: string): P
       technical_name: technicalName,
       description,
       provider_name: providerName,
+      visibility: (mainComp['Qry:visibility'] as string | undefined) ?? 'Standard',
+      suppress_zeros: mainComp['@_suppressZeros'] === 'true' || mainComp['@_suppressZeros'] === true,
       ...extractMetadata(mainComp),
       members,
       dependency_count: dependencies.length,
