@@ -1012,6 +1012,12 @@ function renderQueryText(q: Record<string, unknown>): string {
         `    Shown on: ${first} ${cell('shownOnFirstStructure', 'evaluated element')}, ` +
         `${second} ${cell('shownOnSecondStructure', 'evaluated element')}`
       );
+      for (const r of e['cellRestrictions'] as Record<string, unknown>[] ?? []) {
+        const value = r['value'] !== undefined ? ` ${r['valueIsVariable'] ? 'variable ' : ''}${s(r['value'])}` : '';
+        lines.push(`    Cell restriction: ${s(r['infoobject'])} ${s(r['operator'])}${value}`);
+      }
+      if (e['affectsChasNotListed'] === 'onlyResult') lines.push('    Other characteristics: totals only');
+      if (e['characteristicCells']) lines.push(`    Characteristic cells: ${s(e['characteristicCells'])}`);
     }
   }
 
@@ -1345,6 +1351,12 @@ export function parseQueryDocument(
 
   // Step 9: Exceptions
   const exceptionsRaw = ensureArray(mainComp['Qry:exceptions']) as Record<string, unknown>[];
+  const exceptionDimensions = new Map<string, string>();
+  for (const axis of ['Qry:rows', 'Qry:columns', 'Qry:free']) {
+    for (const d of ensureArray(mainComp[axis]) as Record<string, unknown>[]) {
+      if (d['@_id'] && d['@_infoObjectName']) exceptionDimensions.set(String(d['@_id']), String(d['@_infoObjectName']));
+    }
+  }
   const exceptions = exceptionsRaw.map((ex) => {
     const exTokens = ensureArray(ex['Qry:tokens']) as Record<string, unknown>[];
     const thresholds = exTokens.map((t) => {
@@ -1376,6 +1388,23 @@ export function parseQueryDocument(
       description: ((ex['Qry:description'] as Record<string, unknown> | undefined)?.['@_value'] as string) ?? '',
       thresholds,
     };
+    if (ex['@_affectsChaCells'] === 'true' || ex['@_affectsChaCells'] === true) {
+      exception['characteristicCells'] = String(ex['Qry:chaCell'] ?? 'Rows');
+    }
+    const cellRestrictions = (ensureArray(ex['Qry:cellRestrictions']) as Record<string, unknown>[]).map((r) => {
+      const dimension = String(r['@_dimension'] ?? '');
+      const operator = String(r['@_operator'] ?? 'Everything');
+      const valueNode = r['Qry:restrictionValue'] as Record<string, unknown> | undefined;
+      const raw = valueNode?.['Qry:value'];
+      const restriction: Record<string, unknown> = {
+        infoobject: exceptionDimensions.get(dimension) ?? dimension,
+        operator,
+      };
+      if (raw !== undefined) restriction['value'] = operator === 'Level' ? String(raw).replace(/^0+(?=\d)/, '') : String(raw);
+      if (valueNode?.['Qry:type'] === 'VariableCIN') restriction['valueIsVariable'] = true;
+      return restriction;
+    });
+    if (cellRestrictions.length > 0) exception['cellRestrictions'] = cellRestrictions;
     const scope: [string, string][] = [
       ['definedOnFirstStructure', 'Qry:definedCellFirstStruc'],
       ['definedOnSecondStructure', 'Qry:definedCellSecondStruc'],

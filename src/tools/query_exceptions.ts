@@ -6,6 +6,7 @@ import {
   allocateVirtualId,
   locateMainComponentRegion,
   resolveVariable,
+  queryProviderName,
   hasSubComponentId,
   insertSubComponent,
   removeSubComponentById,
@@ -13,6 +14,7 @@ import {
   ResolvedVariable,
 } from './query_update.js';
 import { listStructures, resolveStructureMember, Structure } from './query_cells.js';
+import { validateValue } from './elem_write.js';
 
 /**
  * bw_update_query_exceptions — exceptions (alert levels) of a BW Query.
@@ -29,6 +31,16 @@ import { listStructures, resolveStructureMember, Structure } from './query_cells
  *                         GivenElement
  *   evaluateBeforeListCalc / active / affectsDataCells
  *                         attributes, omitted while they hold their default (true)
+ *   cellRestrictions      one per characteristic of the query: the id of its Dimension and
+ *                         an operator; FixedValue and Level carry a restrictionValue
+ *   affectsChasNotListed  all | onlyResult, for the characteristics without a restriction
+ *   affectsChaCells       with chaCell (Rows, Columns, RowsAndColumns): the alert also
+ *                         colours the characteristic cells; the server drops chaCell
+ *                         while the attribute is not true
+ *
+ * The server stores cell restrictions unchecked (unknown values, two restrictions on one
+ * characteristic, a missing value), so every rule is checked here. It does not generate
+ * a query whose Level restriction carries a variable.
  *
  * "First" and "second" structure follow firstCustomDimension, as for cells. Removing
  * an exception also drops a threshold variable nothing else references.
@@ -58,9 +70,27 @@ export interface ExceptionThreshold {
   to_variable?: string;
 }
 
+export const CELL_RESTRICTION_OPERATORS = [
+  'Everything', 'TotalsOnly', 'EverythingExceptTotals', 'FixedValue', 'Level',
+] as const;
+export type CellRestrictionOperator = typeof CELL_RESTRICTION_OPERATORS[number];
+
+export interface ExceptionCellRestriction {
+  /** A characteristic in the rows, columns or free characteristics of the query. */
+  infoobject: string;
+  operator: CellRestrictionOperator;
+  /** FixedValue: a characteristic value; Level: a hierarchy level. */
+  value?: string | number;
+  /** FixedValue: a characteristic value variable on the characteristic instead of a value. */
+  variable?: string;
+}
+
+export const CHARACTERISTIC_CELL_AXES = ['Rows', 'Columns', 'RowsAndColumns'] as const;
+export type CharacteristicCellAxis = typeof CHARACTERISTIC_CELL_AXES[number];
+
 export interface ExceptionOperation {
-  action: 'add_exception' | 'update_exception' | 'remove_exception';
-  /** Existing exception, by description or id (update_exception, remove_exception). */
+  action: 'add_exception' | 'update_exception' | 'remove_exception' | 'duplicate_exception';
+  /** Existing exception, by description or id (update_exception, remove_exception, duplicate_exception). */
   exception?: string;
   description?: string;
   thresholds?: ExceptionThreshold[];
@@ -75,6 +105,12 @@ export interface ExceptionOperation {
   affects_data_cells?: boolean;
   /** add_exception: one exception per listed member, each evaluated on that member. */
   for_each_member?: string[];
+  /** The cells the exception applies to, per characteristic; replaces the list, [] removes it. */
+  cell_restrictions?: ExceptionCellRestriction[];
+  /** How the exception applies to characteristics without a cell restriction. */
+  other_characteristics?: 'Everything' | 'TotalsOnly';
+  /** The axis whose characteristic cells show the alert too; false switches that off. */
+  characteristic_cells?: CharacteristicCellAxis | false;
 }
 
 export interface UpdateQueryExceptionsArgs {
@@ -272,25 +308,136 @@ function readFlag(openTag: string, attr: string): boolean {
   return openTag.match(new RegExp(`\\b${attr}="([^"]*)"`))?.[1] !== 'false';
 }
 
-function buildException(
-  id: string,
-  n: number,
-  description: string,
-  tokens: string,
-  scope: CellScope,
-  flags: { active: boolean; before: boolean; dataCells: boolean },
-  chaCell: string,
-): string {
-  return `<Qry:exceptions id="${id}" affectsChasNotListed="all"${flagAttrs(flags.active, flags.before, flags.dataCells)}>
-  <Qry:description default="false" value="${escapeXml(description)}"/>
+interface ExceptionParts {
+  id: string;
+  n: number;
+  description: string;
+  tokens: string;
+  scope: CellScope;
+  flags: { active: boolean; before: boolean; dataCells: boolean };
+  chasNotListed: 'all' | 'onlyResult';
+  chaCells: { active: boolean; axis: string };
+  cellRestrictions: string;
+}
+
+function buildException(p: ExceptionParts): string {
+  const attrs = flagAttrs(p.flags.active, p.flags.before, p.flags.dataCells) + (p.chaCells.active ? ' affectsChaCells="true"' : '');
+  return `<Qry:exceptions id="${p.id}" affectsChasNotListed="${p.chasNotListed}"${attrs}>
+  <Qry:description default="false" value="${escapeXml(p.description)}"/>
   <Qry:defaultHint>
     <Qry:type>Constant</Qry:type>
-    <Qry:value>${n}</Qry:value>
+    <Qry:value>${p.n}</Qry:value>
   </Qry:defaultHint>
-  ${tokens}
-  ${scopeEls(scope)}
-  ${chaCell}
+  ${p.tokens}
+  ${scopeEls(p.scope)}
+  <Qry:chaCell>${p.chaCells.axis}</Qry:chaCell>${p.cellRestrictions ? '\n  ' + p.cellRestrictions : ''}
 </Qry:exceptions>`;
+}
+
+const CELL_RESTRICTION_RE = /<Qry:cellRestrictions\b[^>]*?(\/>|>[\s\S]*?<\/Qry:cellRestrictions>)/g;
+
+/** The characteristics of the query itself, on any axis, with the id a cell restriction refers to. */
+function queryDimensions(doc: string): { id: string; infoobject: string }[] {
+  const region = locateMainComponentRegion(doc, 'characteristic lookup');
+  const sub = doc.slice(region.start, region.end);
+  return [...sub.matchAll(/<Qry:(?:rows|columns|free)\b[^>]*>/g)]
+    .map((m) => m[0])
+    .filter((tag) => tag.includes('xsi:type="Qry:Dimension"'))
+    .map((tag) => ({
+      id: tag.match(/\bid="([^"]+)"/)?.[1] ?? '',
+      infoobject: tag.match(/\binfoObjectName="([^"]+)"/)?.[1] ?? '',
+    }))
+    .filter((d) => d.id && d.infoobject);
+}
+
+function restrictionVariables(restrictions: ExceptionCellRestriction[] | undefined): string[] {
+  return (restrictions ?? []).map((r) => r.variable).filter((v): v is string => Boolean(v)).map((v) => v.toUpperCase());
+}
+
+function buildCellRestrictions(
+  doc: string,
+  restrictions: ExceptionCellRestriction[],
+  variables: Map<string, ResolvedVariable>,
+  context: string,
+): string {
+  const dimensions = queryDimensions(doc);
+  const seen = new Set<string>();
+  return restrictions.map((r, i) => {
+    const where = `${context} cell restriction ${i + 1}`;
+    if (!r.infoobject) throw new Error(`${where}: infoobject is required.`);
+    if (!CELL_RESTRICTION_OPERATORS.includes(r.operator)) {
+      throw new Error(`${where}: operator must be one of ${CELL_RESTRICTION_OPERATORS.join(', ')}.`);
+    }
+    const name = r.infoobject.toUpperCase();
+    const dimension = dimensions.find((d) => d.infoobject.toUpperCase() === name);
+    if (!dimension) {
+      const known = dimensions.map((d) => d.infoobject).join(', ') || 'none';
+      throw new Error(
+        `${where}: '${name}' is not a characteristic in the rows, columns or free characteristics of the query (there: ${known}).`
+      );
+    }
+    if (seen.has(name)) throw new Error(`${where}: '${name}' already has a cell restriction; give one per characteristic.`);
+    seen.add(name);
+    const hasValue = r.value !== undefined && r.value !== '';
+    let value = '';
+    if (r.operator === 'FixedValue') {
+      if (hasValue === Boolean(r.variable)) throw new Error(`${where}: FixedValue needs either value or variable.`);
+      if (r.variable) {
+        const variableName = r.variable.toUpperCase();
+        const resolved = variables.get(variableName);
+        if (!resolved) throw new Error(`${where}: variable '${variableName}' is not resolved.`);
+        const type = resolved.subComponentXml.match(/<Qry:type>(HierarchyNodes|Hierarchy|Formula|Text)<\/Qry:type>/)?.[1];
+        if (resolved.characteristic.toUpperCase() !== name || type) {
+          throw new Error(`${where}: '${variableName}' is not a characteristic value variable on '${name}'.`);
+        }
+        value = `\n    <Qry:restrictionValue>\n      <Qry:type>VariableCIN</Qry:type>\n      <Qry:value>${escapeXml(variableName)}</Qry:value>\n` +
+          `      <Qry:variable>${resolved.componentId}</Qry:variable>\n    </Qry:restrictionValue>\n  `;
+      } else {
+        value = `\n    <Qry:restrictionValue>\n      <Qry:type>Value</Qry:type>\n      <Qry:value>${escapeXml(String(r.value).trim())}</Qry:value>\n    </Qry:restrictionValue>\n  `;
+      }
+    } else if (r.operator === 'Level') {
+      if (r.variable) throw new Error(`${where}: Level takes a level number; the backend does not generate a query with a variable there.`);
+      if (!hasValue || !/^\d{1,5}$/.test(String(r.value).trim())) throw new Error(`${where}: Level needs value, a hierarchy level as a whole number.`);
+      value = `\n    <Qry:restrictionValue>\n      <Qry:type>Value</Qry:type>\n      <Qry:value>${parseInt(String(r.value).trim(), 10)}</Qry:value>\n    </Qry:restrictionValue>\n  `;
+    } else if (hasValue || r.variable) {
+      throw new Error(`${where}: ${r.operator} takes no value; value and variable go with FixedValue, value with Level.`);
+    }
+    return value
+      ? `<Qry:cellRestrictions dimension="${dimension.id}" operator="${r.operator}">${value}</Qry:cellRestrictions>`
+      : `<Qry:cellRestrictions dimension="${dimension.id}" operator="${r.operator}"/>`;
+  }).join('\n  ');
+}
+
+function formatCellRestriction(r: ExceptionCellRestriction): string {
+  const value = r.variable ? ` variable ${r.variable.toUpperCase()}` : r.value !== undefined && r.value !== '' ? ` ${r.value}` : '';
+  return `${r.infoobject.toUpperCase()} ${r.operator}${value}`;
+}
+
+function checkCharacteristicOptions(op: ExceptionOperation): void {
+  if (op.other_characteristics !== undefined && op.other_characteristics !== 'Everything' && op.other_characteristics !== 'TotalsOnly') {
+    throw new Error("other_characteristics must be 'Everything' or 'TotalsOnly'.");
+  }
+  if (op.characteristic_cells !== undefined && op.characteristic_cells !== false && !CHARACTERISTIC_CELL_AXES.includes(op.characteristic_cells)) {
+    throw new Error(`characteristic_cells must be one of ${CHARACTERISTIC_CELL_AXES.join(', ')}, or false.`);
+  }
+}
+
+function characteristicChanges(op: ExceptionOperation): string[] {
+  const changes: string[] = [];
+  if (op.cell_restrictions !== undefined) {
+    changes.push(op.cell_restrictions.length > 0
+      ? `cell restrictions: ${op.cell_restrictions.map(formatCellRestriction).join('; ')}`
+      : 'cell restrictions removed');
+  }
+  if (op.other_characteristics !== undefined) {
+    changes.push(`other characteristics: ${op.other_characteristics === 'TotalsOnly' ? 'totals only' : 'everything'}`);
+  }
+  if (op.characteristic_cells !== undefined) {
+    changes.push(op.characteristic_cells === false
+      ? 'not shown in characteristic cells'
+      : `shown in characteristic cells of ${op.characteristic_cells}`);
+  }
+  return changes;
 }
 
 /** After the last exception, or else right after the axes. */
@@ -367,6 +514,10 @@ function applyOperation(
       if (structures.length === 0) {
         throw new Error('The query has no structure; an exception is evaluated on the members of the key figure structure.');
       }
+      checkCharacteristicOptions(op);
+      const cellRestrictions = op.cell_restrictions
+        ? buildCellRestrictions(state.doc, op.cell_restrictions, variables, 'add_exception')
+        : '';
       const targets = op.for_each_member && op.for_each_member.length > 0 ? op.for_each_member : [undefined];
       for (const member of targets) {
         let defined = op.defined_on;
@@ -381,20 +532,26 @@ function applyOperation(
         }
         const scope = scopeFor(structures, { ...op, defined_on: defined ?? [] }, undefined, 'add_exception');
         const vid = allocateVirtualId(state.doc);
-        const xml = buildException(
-          vid,
-          nextExceptionNumber(state.doc),
+        const xml = buildException({
+          id: vid,
+          n: nextExceptionNumber(state.doc),
           description,
-          buildTokens(op.thresholds, variables),
+          tokens: buildTokens(op.thresholds, variables),
           scope,
-          {
+          flags: {
             active: op.active ?? true,
             before: op.evaluate_before_calculations ?? true,
             dataCells: op.affects_data_cells ?? true,
           },
-          '<Qry:chaCell>Rows</Qry:chaCell>',
+          chasNotListed: op.other_characteristics === 'TotalsOnly' ? 'onlyResult' : 'all',
+          chaCells: { active: Boolean(op.characteristic_cells), axis: op.characteristic_cells || 'Rows' },
+          cellRestrictions,
+        });
+        state.doc = embedVariables(
+          insertException(state.doc, xml),
+          [...thresholdVariables(op.thresholds), ...restrictionVariables(op.cell_restrictions)],
+          variables,
         );
-        state.doc = embedVariables(insertException(state.doc, xml), thresholdVariables(op.thresholds), variables);
         reports.push({
           action: 'add_exception',
           exception: description,
@@ -402,6 +559,7 @@ function applyOperation(
           changes: [
             `thresholds: ${op.thresholds.map(formatThreshold).join('; ')}`,
             describeScope(structures, scope),
+            ...characteristicChanges(op),
           ],
         });
       }
@@ -445,14 +603,32 @@ function applyOperation(
         changes.push(op.evaluate_before_calculations ? 'evaluated before calculations' : 'evaluated after calculations');
       }
       if (op.affects_data_cells !== undefined) changes.push(op.affects_data_cells ? 'shown in data cells' : 'not shown in data cells');
-      if (changes.length === 0) throw new Error('Nothing to change: pass description, thresholds, defined_on, display_on or a flag.');
+      checkCharacteristicOptions(op);
+      const cellRestrictions = op.cell_restrictions
+        ? buildCellRestrictions(state.doc, op.cell_restrictions, variables, 'update_exception')
+        : [...target.full.matchAll(CELL_RESTRICTION_RE)].map((m) => m[0]).join('\n  ');
+      const chasNotListed = op.other_characteristics !== undefined
+        ? (op.other_characteristics === 'TotalsOnly' ? 'onlyResult' : 'all')
+        : (/\baffectsChasNotListed="onlyResult"/.test(openTag) ? 'onlyResult' : 'all');
+      const axisNow = target.full.match(/<Qry:chaCell>([^<]*)<\/Qry:chaCell>/)?.[1] || 'Rows';
+      const chaCells = op.characteristic_cells !== undefined
+        ? { active: Boolean(op.characteristic_cells), axis: op.characteristic_cells || axisNow }
+        : { active: /\baffectsChaCells="true"/.test(openTag), axis: axisNow };
+      changes.push(...characteristicChanges(op));
+      if (changes.length === 0) {
+        throw new Error(
+          'Nothing to change: pass description, thresholds, defined_on, display_on, cell_restrictions, other_characteristics, ' +
+          'characteristic_cells or a flag.'
+        );
+      }
       const hint = target.full.match(/<Qry:defaultHint>[\s\S]*?<\/Qry:defaultHint>/)?.[0];
       const n = parseInt(hint?.match(/<Qry:value>(\d+)<\/Qry:value>/)?.[1] ?? '', 10) || nextExceptionNumber(state.doc);
-      const chaCell = target.full.match(/<Qry:chaCell\b[^>]*?(\/>|>[\s\S]*?<\/Qry:chaCell>)/)?.[0] ?? '<Qry:chaCell>Rows</Qry:chaCell>';
-      const xml = buildException(target.id, n, description, tokens, scope, flags, chaCell);
-      let doc = state.doc.slice(0, target.start) + xml + state.doc.slice(target.end);
-      if (op.thresholds) doc = dropUnusedVariables(embedVariables(doc, thresholdVariables(op.thresholds), variables), target.full);
-      state.doc = doc;
+      const xml = buildException({ id: target.id, n, description, tokens, scope, flags, chasNotListed, chaCells, cellRestrictions });
+      const doc = state.doc.slice(0, target.start) + xml + state.doc.slice(target.end);
+      state.doc = dropUnusedVariables(
+        embedVariables(doc, [...thresholdVariables(op.thresholds), ...restrictionVariables(op.cell_restrictions)], variables),
+        target.full,
+      );
       reports.push({ action: 'update_exception', exception: description, id: target.id, changes });
       return;
     }
@@ -462,6 +638,19 @@ function applyOperation(
       const before = state.doc.slice(0, target.start).replace(/\n[ \t]*$/, '');
       state.doc = dropUnusedVariables(before + state.doc.slice(target.end), target.full);
       reports.push({ action: 'remove_exception', exception: target.description, id: target.id, changes: ['removed'] });
+      return;
+    }
+    case 'duplicate_exception': {
+      if (!op.exception) throw new Error('exception is required.');
+      const target = resolveException(state.doc, op.exception, 'duplicate_exception');
+      const description = op.description ?? `${target.description} (copy)`;
+      const vid = allocateVirtualId(state.doc);
+      const xml = target.full
+        .replace(/^(<Qry:exceptions\b[^>]*?\bid=")[^"]*"/, `$1${vid}"`)
+        .replace(/(<Qry:description\b[^>]*\bvalue=")[^"]*"/, (_m, head: string) => `${head}${escapeXml(description)}"`)
+        .replace(/(<Qry:defaultHint>[\s\S]*?<Qry:value>)\d+(<\/Qry:value>)/, `$1${nextExceptionNumber(state.doc)}$2`);
+      state.doc = insertException(state.doc, xml);
+      reports.push({ action: 'duplicate_exception', exception: description, id: vid, changes: [`copy of '${target.description}'`] });
       return;
     }
     default:
@@ -503,6 +692,15 @@ export async function bwUpdateQueryExceptions(client: BwClient, args: UpdateQuer
       throw new Error(`Variable '${name}' is not a formula variable; an exception threshold takes a formula variable.`);
     }
     variables.set(name, resolved);
+  }
+  const restrictions = args.operations.flatMap((op) => op.cell_restrictions ?? []);
+  for (const name of new Set(restrictionVariables(restrictions))) {
+    if (!variables.has(name)) variables.set(name, await resolveVariable(client, name));
+  }
+  const fixedValues = restrictions.filter((r) => r.operator === 'FixedValue' && r.infoobject && r.value !== undefined && r.value !== '' && !r.variable);
+  if (fixedValues.length > 0) {
+    const provider = await queryProviderName(client, args.query_name);
+    for (const r of fixedValues) await validateValue(client, r.infoobject.toUpperCase(), provider, String(r.value).trim(), undefined);
   }
   let reports: ExceptionReport[] = [];
   const { messages } = await withQueryDocument(client, args.query_name, (xml) => {

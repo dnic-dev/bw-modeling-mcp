@@ -4527,10 +4527,12 @@ const TOOL_DEFINITIONS = [
       name: 'bw_update_query_exceptions',
       description:
         'Manage the exceptions (alert levels that colour data cells) of an existing BW Query: add exceptions ' +
-        'with thresholds per alert level, change them, and remove them. An exception is evaluated on the data ' +
+        'with thresholds per alert level, change them, duplicate them, and remove them. An exception is evaluated on the data ' +
         'cells of one member per structure or on all elements of a structure, and can colour the evaluated ' +
         'cell or other cells. Members and exceptions are addressed by description or id; bw_get_query lists ' +
         'the existing exceptions. for_each_member creates the same exception once per listed member. ' +
+        'cell_restrictions narrow the exception per characteristic of the query (totals only, one value, one ' +
+        'hierarchy level). ' +
         'All operations are applied in a single save.',
       inputSchema: {
         type: 'object',
@@ -4551,17 +4553,22 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['add_exception', 'update_exception', 'remove_exception'],
+                  enum: ['add_exception', 'update_exception', 'remove_exception', 'duplicate_exception'],
                   description:
                     'add_exception: a new exception (description and thresholds required). ' +
                     'update_exception: change the exception given by exception; only the fields passed change, ' +
-                    'thresholds replace the whole list. remove_exception: remove that exception.',
+                    'thresholds and cell_restrictions each replace their whole list. remove_exception: remove ' +
+                    'that exception. duplicate_exception: a copy of that exception, appended after the others.',
                 },
                 exception: {
                   type: 'string',
-                  description: 'Existing exception by description or id (update_exception, remove_exception).',
+                  description:
+                    'Existing exception by description or id (update_exception, remove_exception, duplicate_exception).',
                 },
-                description: { type: 'string', description: 'Text of the exception.' },
+                description: {
+                  type: 'string',
+                  description: 'Text of the exception. duplicate_exception: text of the copy (default: the text with " (copy)").',
+                },
                 thresholds: {
                   type: 'array',
                   description: 'One entry per threshold, e.g. GreaterThan 0 → Good1 and LessThan 0 → Bad1.',
@@ -4608,6 +4615,52 @@ const TOOL_DEFINITIONS = [
                   description: 'Evaluate before list calculations such as result calculations (default true).',
                 },
                 affects_data_cells: { type: 'boolean', description: 'Show the alert in data cells (default true).' },
+                cell_restrictions: {
+                  type: 'array',
+                  description:
+                    'The cells the exception applies to, one entry per characteristic at most. The list replaces ' +
+                    'the existing one; an empty list removes all restrictions.',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      infoobject: {
+                        type: 'string',
+                        description:
+                          'A characteristic in the rows, columns or free characteristics of the query (e.g. "IOBJ_NAME").',
+                      },
+                      operator: {
+                        type: 'string',
+                        enum: ['Everything', 'TotalsOnly', 'EverythingExceptTotals', 'FixedValue', 'Level'],
+                        description:
+                          'Everything: all cells of the characteristic. TotalsOnly: result rows only. ' +
+                          'EverythingExceptTotals: all but the result rows. FixedValue: the cells of one ' +
+                          'characteristic value. Level: the cells of one hierarchy level.',
+                      },
+                      value: {
+                        type: ['number', 'string'],
+                        description: 'FixedValue: the characteristic value. Level: the hierarchy level as a whole number.',
+                      },
+                      variable: {
+                        type: 'string',
+                        description: 'FixedValue only: a characteristic value variable on the characteristic instead of value.',
+                      },
+                    },
+                    required: ['infoobject', 'operator'],
+                  },
+                },
+                other_characteristics: {
+                  type: 'string',
+                  enum: ['Everything', 'TotalsOnly'],
+                  description:
+                    'How the exception applies to the characteristics without a cell restriction: all their cells ' +
+                    '(default) or their result rows only.',
+                },
+                characteristic_cells: {
+                  type: ['string', 'boolean'],
+                  enum: ['Rows', 'Columns', 'RowsAndColumns', false],
+                  description:
+                    'Show the alert in the characteristic cells of that axis as well; false switches it off (default).',
+                },
                 for_each_member: {
                   type: 'array',
                   items: { type: 'string' },

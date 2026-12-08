@@ -4079,7 +4079,7 @@ export async function resolveStructure(
  * forms (the reusable form only carries extra open-tag attributes).
  */
 /** The InfoProvider a query is built on. */
-async function queryProviderName(client: BwClient, queryName: string): Promise<string> {
+export async function queryProviderName(client: BwClient, queryName: string): Promise<string> {
   const body = (await client.get(`/sap/bw/modeling/query/${bwSeg(queryName.toLowerCase())}/a`, queryAccept())).body;
   const provider = mainComponentProviderName(body);
   if (!provider) throw new Error(`Query '${queryName.toUpperCase()}' names no InfoProvider.`);

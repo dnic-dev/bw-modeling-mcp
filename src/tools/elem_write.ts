@@ -1350,7 +1350,7 @@ interface ValidatedValue {
 }
 
 /** Validate one restriction value and return its internal key plus display text. */
-async function validateValue(
+export async function validateValue(
   client: BwClient,
   characteristic: string,
   provider: string,
