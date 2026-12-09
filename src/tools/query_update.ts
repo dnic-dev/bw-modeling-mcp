@@ -1,4 +1,4 @@
-import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter } from './query_reusable_filter.js';
+import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter, extractFixedFilter, buildExtractedSelections } from './query_reusable_filter.js';
 import { reconcilePriorities } from './query_priorities.js';
 import { dropOrphanedSubComponents, orphanNote } from './query_cleanup.js';
 import {
@@ -1237,9 +1237,11 @@ export interface FilterVariableRef {
 }
 
 export interface FilterOperation {
-  action: 'set_values' | 'set_variable' | 'set_key_figure' | 'remove' | 'use_reusable_filter' | 'remove_reusable_filter';
-  /** Technical name of the reusable filter (use_reusable_filter). */
+  action: 'set_values' | 'set_variable' | 'set_key_figure' | 'remove' | 'use_reusable_filter' | 'remove_reusable_filter' | 'save_as_reusable_filter';
+  /** Technical name of the reusable filter (use_reusable_filter, save_as_reusable_filter). */
   filter_name?: string;
+  /** save_as_reusable_filter: package of the new filter (default $TMP). */
+  package?: string;
   /** remove_reusable_filter: keep its restrictions as restrictions of the query (default true). */
   keep_restrictions?: boolean;
   /**
@@ -1679,6 +1681,11 @@ export function checkFilterOperation(op: FilterOperation): void {
     return;
   }
   if (op.action === 'remove_reusable_filter') return;
+  if (op.action === 'save_as_reusable_filter') {
+    if (!op.filter_name) throw new Error('save_as_reusable_filter requires a filter_name.');
+    if (!op.description) throw new Error('save_as_reusable_filter requires a description for the new filter.');
+    return;
+  }
   if (op.action === 'set_key_figure') {
     if (!op.key_figure) throw new Error('set_key_figure requires a key_figure.');
     if (usage === 'default') throw new Error('A key figure is restricted in the fixed filter only, not in the default values.');
@@ -1691,7 +1698,7 @@ export function checkFilterOperation(op: FilterOperation): void {
   if (op.action !== 'set_values' && op.action !== 'set_variable') {
     throw new Error(
       `Invalid action '${op.action}' (expected set_values, set_variable, set_key_figure, remove, ` +
-      `use_reusable_filter, or remove_reusable_filter).`
+      `use_reusable_filter, remove_reusable_filter, or save_as_reusable_filter).`
     );
   }
   if (op.action === 'set_variable' && !op.variable_name) throw new Error('set_variable requires a variable_name.');
@@ -1756,12 +1763,76 @@ export async function bwUpdateQueryFilter(
   client: BwClient,
   args: UpdateQueryFilterArgs
 ): Promise<string> {
-  const ops = args.operations;
-  if (!Array.isArray(ops) || ops.length === 0) {
+  if (!Array.isArray(args.operations) || args.operations.length === 0) {
     throw new Error('operations must be a non-empty array.');
   }
-  for (const op of ops) checkFilterOperation(op);
+  for (const op of args.operations) checkFilterOperation(op);
+  const saveAs = args.operations.find((op) => op.action === 'save_as_reusable_filter');
+  if (!saveAs) return applyQueryFilterOperations(client, args, args.operations);
+  if (args.operations.length > 1) {
+    throw new Error('save_as_reusable_filter stands alone: it creates a component, so no other operation goes into the same call.');
+  }
 
+  // The fixed filter becomes a component of its own; the query then uses that component in
+  // place of the values, which is what makes a later change of the filter reach the query.
+  const filterName = saveAs.filter_name!.trim().toUpperCase();
+  const queryDoc = stripCheckMarkers(
+    (await client.get(`/sap/bw/modeling/query/${bwSeg(args.query_name.toLowerCase())}/a`, queryAccept())).body,
+  );
+  const extract = extractFixedFilter(queryDoc);
+  const { bwCreatePlanningFilter } = await import('./planning_filter_write.js');
+  const created = JSON.parse(
+    await bwCreatePlanningFilter(createClientFromEnv(), {
+      filter_name: filterName,
+      infoprovider: mainComponentProviderName(queryDoc),
+      description: saveAs.description!,
+      package: saveAs.package,
+      transport: args.transport,
+      content: { subComponents: extract.subComponents, selections: buildExtractedSelections(extract) },
+    }),
+  ) as { success: boolean; messages: string[] };
+  const removeCreated = async (): Promise<boolean> => {
+    const { bwDelete } = await import('./delete.js');
+    return bwDelete(createClientFromEnv(), 'elem', filterName).then(() => true, () => false);
+  };
+  if (!created.success) {
+    const removed = await removeCreated();
+    throw new Error(
+      `Reusable filter ${filterName} was not accepted: ${created.messages.join('; ')}` +
+        (removed ? '' : ` It exists in that state; delete it before trying again.`),
+    );
+  }
+  try {
+    const result = JSON.parse(
+      await applyQueryFilterOperations(client, args, [
+        ...extract.selections.map((sel) => ({ action: 'remove' as const, infoobject: sel.infoObject })),
+        { action: 'use_reusable_filter' as const, filter_name: filterName },
+      ]),
+    ) as { check_messages: string[] };
+    return JSON.stringify({
+      success: true,
+      query_name: args.query_name.toUpperCase(),
+      applied_operations: [
+        `save the fixed filter as reusable filter ${filterName} (${extract.selections.map((sel) => sel.infoObject).join(', ')}) and use it in the query`,
+      ],
+      check_messages: result.check_messages,
+    });
+  } catch (err) {
+    const removed = await removeCreated();
+    throw new Error(
+      `${(err as Error).message}\n` +
+        (removed
+          ? `Reusable filter ${filterName} was removed again; the query is as it was.`
+          : `Reusable filter ${filterName} was created and could not be removed, most likely because the query was saved with it despite the errors. Read the query, correct it or take the filter out (remove_reusable_filter), then delete the filter if it is not wanted.`),
+    );
+  }
+}
+
+async function applyQueryFilterOperations(
+  client: BwClient,
+  args: UpdateQueryFilterArgs,
+  ops: FilterOperation[],
+): Promise<string> {
   // Resolve every referenced variable up front: the mutate callback is synchronous
   // but variable resolution needs HTTP GETs. Each distinct variable is fetched once.
   const resolvedVars = new Map<string, ResolvedVariable>();

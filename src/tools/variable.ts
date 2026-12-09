@@ -38,6 +38,10 @@ export interface CreateVariableArgs {
   default_value?: number;
   /** Characteristic value variables: the values proposed on the variable screen. */
   default_values?: VariableDefaultValue[];
+  /** Hierarchy variables: the hierarchy proposed on the variable screen. */
+  default_hierarchy?: string;
+  /** Hierarchy node variables: the node proposed on the variable screen. */
+  default_node?: VariableDefaultNode;
   /** Formula variables of dimension Amount or Price: the currency key. */
   currency?: string;
   /** Formula variables of dimension Quantity or Price: the unit of measure. */
@@ -222,6 +226,109 @@ export function characteristicDefaultXml(iobjName: string, values: VariableDefau
   return `<Qry:selections infoObject="${iobjName}" paramSelectionType="Default" usageType="asFilter">${tokens}</Qry:selections>`;
 }
 
+/** The node a hierarchy node variable proposes. */
+export interface VariableDefaultNode {
+  hierarchy: string;
+  node: string;
+  /** Which node is meant where a text node and a characteristic value share the name. */
+  node_type?: 'text' | 'value';
+}
+
+export type PreparedHierarchyDefault =
+  | { kind: 'hierarchy'; hierarchy: string }
+  | { kind: 'node'; hierarchy: string; node: string; text: string; nodeInfoObject: string };
+
+const TEXT_NODE_INFOOBJECT = '0HIER_NODE';
+
+/**
+ * Check the default of a hierarchy or hierarchy node variable against the hierarchies of its
+ * characteristic. The backend stores any name and reports the variable as consistent, so a
+ * hierarchy or node that does not exist is refused here. Returns null to remove the default
+ * and undefined when the arguments leave it alone.
+ */
+export async function prepareHierarchyDefault(
+  client: BwClient,
+  characteristic: string,
+  variableType: string,
+  args: { default_hierarchy?: string | null; default_node?: VariableDefaultNode | null },
+): Promise<PreparedHierarchyDefault | null | undefined> {
+  if (args.default_hierarchy === undefined && args.default_node === undefined) return undefined;
+  if (args.default_hierarchy !== undefined && variableType !== 'Hierarchy') {
+    throw new Error('default_hierarchy applies to hierarchy variables (variable_type "Hierarchy"). A hierarchy node variable takes default_node, with the hierarchy of the node in it.');
+  }
+  if (args.default_node !== undefined && variableType !== 'HierarchyNodes') {
+    throw new Error('default_node applies to hierarchy node variables (variable_type "HierarchyNodes").');
+  }
+  const hierarchyApi = await import('./hierarchy.js');
+  // The hierarchies are read through an interface a classic release does not have, and the
+  // default cannot be checked without it.
+  const reading = async <T>(read: () => Promise<T>): Promise<T> =>
+    read().catch((err: Error) => {
+      if (!/HTTP 404/.test(err.message)) throw err;
+      throw new Error('A default hierarchy or node cannot be set on this release: its hierarchies cannot be read to check the default against.');
+    });
+  const listHierarchies = (cha: string) => reading(() => hierarchyApi.listHierarchies(client, cha));
+  const hierarchyNodesByName = (cha: string, name: string) => reading(() => hierarchyApi.hierarchyNodesByName(client, cha, name));
+  if (variableType === 'Hierarchy') {
+    if (!args.default_hierarchy) return null;
+    const wanted = args.default_hierarchy.trim().toUpperCase();
+    const names = [...new Set((await listHierarchies(characteristic)).map((h) => h.hienm.toUpperCase()))];
+    if (!names.includes(wanted)) {
+      throw new Error(`Characteristic ${characteristic} has no hierarchy named ${wanted}.` + (names.length ? ` It has: ${names.join(', ')}.` : ' It has no hierarchy.'));
+    }
+    return { kind: 'hierarchy', hierarchy: wanted };
+  }
+  const spec = args.default_node;
+  if (!spec) return null;
+  if (!spec.hierarchy || !spec.node) throw new Error('default_node needs hierarchy and node.');
+  const hierarchy = spec.hierarchy.trim().toUpperCase();
+  const nodes = await hierarchyNodesByName(characteristic, hierarchy);
+  if (!nodes) throw new Error(`Characteristic ${characteristic} has no hierarchy named ${hierarchy}.`);
+  const row = nodes.get(spec.node) ?? nodes.get(spec.node.toUpperCase());
+  if (!row) throw new Error(`Hierarchy ${hierarchy} of ${characteristic} has no node '${spec.node}'.`);
+  const isText = row.IOBJNM === TEXT_NODE_INFOOBJECT;
+  if (spec.node_type && (spec.node_type === 'text') !== isText) {
+    throw new Error(`'${row.NODENAME}' is a ${isText ? 'text node' : 'characteristic value'} in hierarchy ${hierarchy}, not a ${spec.node_type === 'text' ? 'text node' : 'characteristic value'}.`);
+  }
+  return { kind: 'node', hierarchy, node: row.NODENAME, text: row.NODEDESCRIPTION ?? '', nodeInfoObject: row.IOBJNM || characteristic };
+}
+
+/** The defaultValues selection that proposes a hierarchy or a hierarchy node. */
+export function hierarchyDefaultXml(iobjName: string, prepared: PreparedHierarchyDefault | null): string {
+  if (!prepared) return defaultSelectionXml(iobjName);
+  const h = escapeXml(prepared.hierarchy);
+  const token =
+    prepared.kind === 'hierarchy'
+      ? `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes" hierarchyName="${h}" hierarchyNameFlag="Constant" operator="Equal">` +
+        `<Qry:fromValue><Qry:type>Constant</Qry:type><Qry:value>${h}</Qry:value></Qry:fromValue></Qry:tokens>`
+      : `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes" fromValueDesc="${escapeXml(prepared.text)}" hierarchyName="${h}" hierarchyNameFlag="Value" operator="Equal">` +
+        `<Qry:fromValue><Qry:type>Value</Qry:type><Qry:value>${escapeXml(prepared.node)}</Qry:value></Qry:fromValue>` +
+        `<Qry:toValue><Qry:type>InfoObject</Qry:type><Qry:value>${escapeXml(prepared.nodeInfoObject)}</Qry:value></Qry:toValue></Qry:tokens>`;
+  return `<Qry:selections infoObject="${iobjName}" paramSelectionType="Default" usageType="asFilter">${token}</Qry:selections>`;
+}
+
+/** The default hierarchy or node a variable document carries, in the shape the arguments take. */
+export function parseHierarchyDefault(body: string): { default_hierarchy?: string; default_node?: VariableDefaultNode & { description?: string } } {
+  const block = body.match(/<Qry:defaultValues>([\s\S]*?)<\/Qry:defaultValues>/)?.[1] ?? '';
+  const token = block.match(/<Qry:tokens\b([^>]*)>([\s\S]*?)<\/Qry:tokens>/);
+  if (!token || !/\bselectionType="nodes"/.test(token[1])) return {};
+  const hierarchy = token[1].match(/\bhierarchyName="([^"]*)"/)?.[1] ?? '';
+  const valueOf = (tag: string) => token[2].match(new RegExp(`<Qry:${tag}\\b[^>]*>[\\s\\S]*?</Qry:${tag}>`))?.[0];
+  const from = valueOf('fromValue') ?? '';
+  const node = from.match(/<Qry:value>([^<]*)<\/Qry:value>/)?.[1] ?? '';
+  if (/<Qry:type>Constant<\/Qry:type>/.test(from)) return { default_hierarchy: node || hierarchy };
+  const kind = (valueOf('toValue') ?? '').match(/<Qry:value>([^<]*)<\/Qry:value>/)?.[1];
+  const description = token[1].match(/\bfromValueDesc="([^"]*)"/)?.[1];
+  return {
+    default_node: {
+      hierarchy,
+      node,
+      node_type: kind === TEXT_NODE_INFOOBJECT ? 'text' : 'value',
+      ...(description ? { description } : {}),
+    },
+  };
+}
+
 /** The default values a variable document carries, in the shape default_values takes. */
 export function parseDefaultValues(body: string): VariableDefaultValue[] {
   const block = body.match(/<Qry:defaultValues>([\s\S]*?)<\/Qry:defaultValues>/)?.[1] ?? '';
@@ -340,7 +447,7 @@ function validateCharacteristicArgs(args: CreateVariableArgs): void {
   }
   if (args.default_values !== undefined) {
     if ((args.variable_type ?? 'CharacteristicValue') !== 'CharacteristicValue') {
-      throw new Error('default_values applies to characteristic value variables; a hierarchy or hierarchy node variable takes none here.');
+      throw new Error('default_values applies to characteristic value variables; a hierarchy variable takes default_hierarchy, a hierarchy node variable default_node.');
     }
     checkDefaultValues(args.represents ?? 'Interval', args.default_values);
   }
@@ -553,6 +660,10 @@ export async function bwCreateVariable(
   const represents = isFormula || isText || fromVariable ? 'SingleValue' : args.represents ?? 'Interval';
   const inputType = args.input_type ?? 'Optional';
   const dimension = isFormula ? args.dimension ?? 'Number' : 'Blank';
+  if ((isFormula || isText) && (args.default_hierarchy !== undefined || args.default_node !== undefined)) {
+    throw new Error('default_hierarchy and default_node apply to hierarchy and hierarchy node variables.');
+  }
+  const hierarchyDefault = isFormula || isText ? undefined : await prepareHierarchyDefault(client, iobjName, variableType, args);
   // Formula variables carry the hint Eclipse writes (Constant / 5) and attribute 1ATTRKEY; with
   // the characteristic-style hint value 1FORMULA the variable saves as consistent, but every
   // query computing with it fails with "DEFAULTHINT: value 1FORMULA not supported".
@@ -717,6 +828,18 @@ export async function bwCreateVariable(
       ? await defaultValuesReadBack(client, nameUpper, args.default_values)
       : {};
 
+  // The hierarchy or node proposed is written with a save of its own: it also sets the
+  // hierarchy of the variable, which the creation does not take.
+  if (hierarchyDefault) {
+    const { bwUpdateVariable } = await import('./elem_write.js');
+    await bwUpdateVariable(createClientFromEnv(), {
+      variable_name: nameUpper,
+      default_hierarchy: args.default_hierarchy,
+      default_node: args.default_node,
+      transport_request: args.transport,
+    });
+  }
+
   return JSON.stringify(
     {
       success: true,
@@ -731,6 +854,8 @@ export async function bwCreateVariable(
       ...(defaultLiteral !== undefined ? { default_value: args.default_value } : {}),
       ...(args.default_values && args.default_values.length > 0 ? { default_values: args.default_values } : {}),
       ...storedDefaults,
+      ...(hierarchyDefault?.kind === 'hierarchy' ? { default_hierarchy: hierarchyDefault.hierarchy } : {}),
+      ...(hierarchyDefault?.kind === 'node' ? { default_node: { hierarchy: hierarchyDefault.hierarchy, node: hierarchyDefault.node } } : {}),
       ...(isFormula && args.currency ? { currency: args.currency.toUpperCase() } : {}),
       ...(isFormula && args.unit ? { unit: args.unit.toUpperCase() } : {}),
       ...(formulaPath

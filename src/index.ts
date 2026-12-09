@@ -49,7 +49,7 @@ import {
 } from './tools/hierarchy.js';
 import { bwGetQuery, bwCreateQuery } from './tools/query.js';
 import { bwCheckQueryComponent } from './tools/query_check.js';
-import { bwCreateVariable, CreateVariableArgs, type FormulaDimension, type VariableDefaultValue } from './tools/variable.js';
+import { bwCreateVariable, CreateVariableArgs, type FormulaDimension, type VariableDefaultValue, type VariableDefaultNode } from './tools/variable.js';
 import { bwUpdateQueryLayout, bwUpdateQueryFilter, bwUpdateQueryKeyFigures, bwUpdateQuerySettings, EXCEPTION_AGGREGATION_TYPES, LayoutOperation, FilterOperation, KeyFigureOperation, UpdateQuerySettingsArgs } from './tools/query_update.js';
 import { bwUpdateQueryCharacteristic, UpdateQueryCharacteristicArgs } from './tools/query_characteristic.js';
 import { bwUpdateQueryCells, UpdateQueryCellsArgs } from './tools/query_cells.js';
@@ -3451,6 +3451,24 @@ const TOOL_DEFINITIONS = [
             enum: ['Number', 'Amount', 'Quantity', 'Price', 'Quota', 'Date', 'Time'],
             description: 'Formula variables only: what the number stands for. Defaults to Number.',
           },
+          default_hierarchy: {
+            type: 'string',
+            description:
+              'Hierarchy variables only (variable_type "Hierarchy"): the hierarchy proposed on the variable screen. ' +
+              'It must be a hierarchy of the characteristic.',
+          },
+          default_node: {
+            type: 'object',
+            description:
+              'Hierarchy node variables only (variable_type "HierarchyNodes"): the node proposed on the variable screen. ' +
+              'Hierarchy and node are checked against the characteristic before anything is written.',
+              properties: {
+                hierarchy: { type: 'string', description: 'Hierarchy of the characteristic the node belongs to (e.g. "HIERARCHY_NAME").' },
+                node: { type: 'string', description: 'Name of the node: a text node or a characteristic value of the hierarchy.' },
+                node_type: { type: 'string', enum: ['text', 'value'], description: 'Says which node is meant where a text node and a characteristic value share the name.' },
+              },
+              required: ['hierarchy', 'node'],
+          },
           default_values: {
             type: 'array',
             description:
@@ -3567,6 +3585,20 @@ const TOOL_DEFINITIONS = [
             type: 'string',
             enum: ['UserEntry', 'CustomerExit', 'Authorization', 'ReplacementPath'],
             description: 'How the variable is filled. ReplacementPath is limited to the current-member variant, the same one bw_create_variable writes. A formula variable takes UserEntry or CustomerExit only.',
+          },
+          default_hierarchy: {
+            type: ['string', 'null'],
+            description: 'Hierarchy variables only: the hierarchy proposed on the variable screen; null removes it.',
+          },
+          default_node: {
+            type: ['object', 'null'],
+            description: 'Hierarchy node variables only: the node proposed on the variable screen; null removes it.',
+              properties: {
+                hierarchy: { type: 'string', description: 'Hierarchy of the characteristic the node belongs to (e.g. "HIERARCHY_NAME").' },
+                node: { type: 'string', description: 'Name of the node: a text node or a characteristic value of the hierarchy.' },
+                node_type: { type: 'string', enum: ['text', 'value'], description: 'Says which node is meant where a text node and a characteristic value share the name.' },
+              },
+              required: ['hierarchy', 'node'],
           },
           default_values: {
             type: ['array', 'null'],
@@ -3727,7 +3759,7 @@ const TOOL_DEFINITIONS = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['set_values', 'set_variable', 'set_key_figure', 'remove', 'use_reusable_filter', 'remove_reusable_filter'],
+                  enum: ['set_values', 'set_variable', 'set_key_figure', 'remove', 'use_reusable_filter', 'remove_reusable_filter', 'save_as_reusable_filter'],
                   description:
                     'set_values: set the restriction of the characteristic from values, variables and/or ' +
                     'node_variable, replacing what the chosen list held for it. set_variable: restrict the ' +
@@ -3738,13 +3770,21 @@ const TOOL_DEFINITIONS = [
                     'use the reusable filter filter_name, in place of one it uses already; the filter must ' +
                     'be defined on the InfoProvider of the query, its variables come along, and the ' +
                     'restrictions of the query itself stay. remove_reusable_filter: take the reusable ' +
-                    'filter out of the query.',
+                    'filter out of the query. save_as_reusable_filter: create the reusable filter filter_name ' +
+                    '(with description) from the fixed filter of the query and make the query use it in place of ' +
+                    'those values; default values stay with the query. It stands alone in a call, and needs a ' +
+                    'query that restricts no key figure in its filter and uses no reusable filter yet.',
                 },
                 filter_name: {
                   type: 'string',
                   description:
-                    'Technical name of the reusable filter (required for "use_reusable_filter", e.g. ' +
-                    '"FILTER_NAME"). Create one with bw_create_planning_filter.',
+                    'Technical name of the reusable filter (required for "use_reusable_filter" and ' +
+                    '"save_as_reusable_filter", e.g. "FILTER_NAME"). Create one with bw_create_planning_filter, ' +
+                    'or from the filter of the query with "save_as_reusable_filter".',
+                },
+                package: {
+                  type: 'string',
+                  description: 'save_as_reusable_filter: package of the new filter (default "$TMP").',
                 },
                 keep_restrictions: {
                   type: 'boolean',
@@ -3809,7 +3849,7 @@ const TOOL_DEFINITIONS = [
                 },
                 description: {
                   type: 'string',
-                  description: 'Description shown for key_figure; defaults to its technical name.',
+                  description: 'Description shown for key_figure; defaults to its technical name. For "save_as_reusable_filter" the description of the new filter (required).',
                 },
                 variable_name: {
                   type: 'string',
@@ -9814,6 +9854,8 @@ async function handleToolCall(
           dimension: args?.dimension as FormulaDimension | undefined,
           default_value: args?.default_value as number | undefined,
           default_values: args?.default_values as VariableDefaultValue[] | undefined,
+          default_hierarchy: args?.default_hierarchy as string | undefined,
+          default_node: args?.default_node as VariableDefaultNode | undefined,
           unit: args?.unit as string | undefined,
           currency: args?.currency as string | undefined,
           input_type: args?.input_type as 'Optional' | 'MandatoryWithInitial' | 'MandatoryWithoutInitial' | undefined,

@@ -60,7 +60,7 @@ export const CLASSIC_WRITE_STATUS: Record<string, ClassicWriteStatus> = {
   bw_update_key_figure_folders: { verdict: 'verified' },
   bw_create_structure: { verdict: 'verified' },
   bw_update_structure: { verdict: 'verified' },
-  bw_copy_query_component: { verdict: 'verified', note: 'restricted and calculated key figure, structure and variable; no filter resource on this release' },
+  bw_copy_query_component: { verdict: 'verified', note: 'restricted and calculated key figure, structure, variable and filter' },
   bw_set_query_roles: { verdict: 'verified' },
 
   bw_set_datasource_fields: { verdict: 'verified' },

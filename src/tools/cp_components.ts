@@ -9,7 +9,7 @@ import {
   parseMemberCalculation,
   parseMemberPlanning,
 } from './query.js';
-import { parseDecimal, userDecimalSeparator, parseDefaultValues } from './variable.js';
+import { parseDecimal, userDecimalSeparator, parseDefaultValues, parseHierarchyDefault } from './variable.js';
 
 // ── XML Parser ───────────────────────────────────────────────────────────────
 
@@ -693,6 +693,7 @@ export async function bwGetVariable(
           }
         : {}),
       ...(variableType === 'CharacteristicValue' && defaultValues.length > 0 ? { default_values: defaultValues } : {}),
+      ...(variableType === 'Hierarchy' || variableType === 'HierarchyNodes' ? parseHierarchyDefault(body) : {}),
       ...(hierarchyName ? { hierarchy_name: hierarchyName } : {}),
       ...(hierarchyVersion ? { hierarchy_version: hierarchyVersion } : {}),
       ...(hierarchyDateTo ? { hierarchy_date_to: hierarchyDateTo } : {}),

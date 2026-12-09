@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Save the filter of a query as a reusable filter** — `bw_update_query_filter` has the action `save_as_reusable_filter`: it creates a reusable filter from the fixed filter values of the query, variables included, and makes the query use it in place of those values, so that a later change of the filter reaches every query using it. Default values stay with the query.
+
+- **Default hierarchy and default node of variables** — `bw_create_variable` and `bw_update_variable` take `default_hierarchy` for a hierarchy variable and `default_node` for a hierarchy node variable, the value proposed on the variable screen. Hierarchy and node are checked against the characteristic first; `bw_get_variable` shows them. Available on BW/4HANA.
+
 - **Save a reusable query component under a new name** — `bw_copy_query_component` copies a restricted key figure, a calculated key figure, a structure, a variable or a filter to a new technical name on the same InfoProvider, with everything it defines. Components the source refers to are shared with the copy, not duplicated. Until now only queries could be copied.
 
 - **Generate a query again** — `bw_generate_query` regenerates the runtime object of a query, the "Generate Query" action of the modeling tools, and returns the message of the system. Available on BW/4HANA.

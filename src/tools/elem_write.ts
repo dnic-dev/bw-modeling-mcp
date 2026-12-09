@@ -57,7 +57,7 @@ import {
 import type { RkfRestriction, RkfRestrictionValue, RkfOperator } from './rkf_create.js';
 import { resolveKeyFigureFolder } from './component_folders.js';
 import { conversionVariableIds, dropUnusedConversionVariables, prepareConversions, type PreparedConversions } from './query_conversion.js';
-import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral, checkDefaultValues, characteristicDefaultXml, parseDefaultValues, defaultValuesReadBack, type VariableDefaultValue } from './variable.js';
+import { checkUnitCurrency, defaultSelectionXml, formulaDefaultLiteral, checkDefaultValues, characteristicDefaultXml, parseDefaultValues, defaultValuesReadBack, prepareHierarchyDefault, hierarchyDefaultXml, type VariableDefaultValue, type VariableDefaultNode, type PreparedHierarchyDefault } from './variable.js';
 import { linkedComponentsNote } from './query_check.js';
 
 /**
@@ -2507,6 +2507,10 @@ export interface UpdateVariableArgs {
   default_value?: number | null;
   /** Characteristic value variables: the default values; null or [] removes them. */
   default_values?: VariableDefaultValue[] | null;
+  /** Hierarchy variables: the hierarchy proposed; null removes it. */
+  default_hierarchy?: string | null;
+  /** Hierarchy node variables: the node proposed; null removes it. */
+  default_node?: VariableDefaultNode | null;
   /** Formula variables of dimension Amount or Price. */
   currency?: string;
   /** Formula variables of dimension Quantity or Price. */
@@ -2538,7 +2542,9 @@ const REPLACEMENT_PATH_CURRENT_MEMBER =
 export function applyVariableChanges(
   doc: string,
   args: UpdateVariableArgs,
-  defaultValue?: VariableDefaultLiteral
+  defaultValue?: VariableDefaultLiteral,
+  /** The checked default of a hierarchy or node variable; null removes it. */
+  hierarchyDefault?: PreparedHierarchyDefault | null,
 ): { document: string; applied: string[] } {
   const applied: string[] = [];
   const mainStart = doc.indexOf('<Qry:mainComponent');
@@ -2626,6 +2632,33 @@ export function applyVariableChanges(
       `<Qry:defaultValues>${defaultSelectionXml('1FORMULA', defaultValue.literal ?? undefined)}</Qry:defaultValues>`
     );
     applied.push(defaultValue.literal === null ? 'default value removed' : `default value set to ${args.default_value}`);
+  }
+
+  if (hierarchyDefault !== undefined) {
+    const re = /<Qry:defaultValues\b[^>]*?(\/>|>[\s\S]*?<\/Qry:defaultValues>)/;
+    if (!re.test(main)) throw new Error('Document has no <Qry:defaultValues> element.');
+    const iobj = mainOpen.match(/\binfoObject="([^"]*)"/)?.[1] ?? '';
+    main = main.replace(re, () => `<Qry:defaultValues>${hierarchyDefaultXml(iobj, hierarchyDefault)}</Qry:defaultValues>`);
+    // The backend fills the legacy default of a node itself; for a hierarchy it has to be given.
+    const selection = /<Qry:defaultSelection\b[^>]*?(\/>|>[\s\S]*?<\/Qry:defaultSelection>)/;
+    const isHierarchy = hierarchyDefault?.kind === 'hierarchy' || /<Qry:type>Hierarchy<\/Qry:type>/.test(main);
+    if (isHierarchy) {
+      const name = hierarchyDefault ? escapeXml(hierarchyDefault.hierarchy) : '';
+      const nameEl = /<Qry:hierarchyName\b[^>]*?(\/>|>[\s\S]*?<\/Qry:hierarchyName>)/;
+      if (nameEl.test(main)) main = main.replace(nameEl, name ? `<Qry:hierarchyName>${name}</Qry:hierarchyName>` : '<Qry:hierarchyName/>');
+      if (selection.test(main)) {
+        main = main.replace(selection, name ? `<Qry:defaultSelection operator="Equal" exclude="false" fromValue="${name}"/>` : '<Qry:defaultSelection/>');
+      }
+    } else if (!hierarchyDefault && selection.test(main)) {
+      main = main.replace(selection, '<Qry:defaultSelection/>');
+    }
+    applied.push(
+      !hierarchyDefault
+        ? 'default removed'
+        : hierarchyDefault.kind === 'hierarchy'
+          ? `default hierarchy set to ${hierarchyDefault.hierarchy}`
+          : `default node set to ${hierarchyDefault.node} of hierarchy ${hierarchyDefault.hierarchy}`,
+    );
   }
 
   if (args.default_values !== undefined) {
@@ -2739,12 +2772,14 @@ export async function bwUpdateVariable(client: BwClient, args: UpdateVariableArg
     args.processing_type === undefined &&
     args.default_value === undefined &&
     args.default_values === undefined &&
+    args.default_hierarchy === undefined &&
+    args.default_node === undefined &&
     args.currency === undefined &&
     args.unit === undefined
   ) {
     throw new Error(
       'Nothing to do: pass description, ready_for_input, input_type, represents, processing_type, ' +
-        'default_value, default_values, currency and/or unit.'
+        'default_value, default_values, default_hierarchy, default_node, currency and/or unit.'
     );
   }
 
@@ -2755,12 +2790,24 @@ export async function bwUpdateVariable(client: BwClient, args: UpdateVariableArg
       ? undefined
       : { literal: args.default_value === null ? null : await formulaDefaultLiteral(client, args.default_value) };
 
+  let hierarchyDefault: PreparedHierarchyDefault | null | undefined;
+  if (args.default_hierarchy !== undefined || args.default_node !== undefined) {
+    const current = (await client.get(`/sap/bw/modeling/variable/${bwSeg(nameUpper.toLowerCase())}/a`, variableAccept())).body;
+    const main = current.slice(Math.max(0, current.indexOf('<Qry:mainComponent')));
+    hierarchyDefault = await prepareHierarchyDefault(
+      client,
+      main.match(/^<Qry:mainComponent\b[^>]*?\binfoObject="([^"]*)"/)?.[1] ?? '',
+      main.match(/<Qry:type>(CharacteristicValue|HierarchyNodes|Hierarchy|Formula|Text)<\/Qry:type>/)?.[1] ?? '',
+      args,
+    );
+  }
+
   const { messages, document } = await withElementDocument(
     client,
     'variable',
     nameUpper,
     (doc) => {
-      const result = applyVariableChanges(doc, args, defaultValue);
+      const result = applyVariableChanges(doc, args, defaultValue, hierarchyDefault);
       applied.push(...result.applied);
       return result.document;
     },

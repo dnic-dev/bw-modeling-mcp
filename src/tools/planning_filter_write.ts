@@ -1,4 +1,5 @@
 import { BwClient, MEDIA_TYPES, bwSeg, createClientFromEnv, lockSessionHeader, resolveMasterSystem } from '../bw-client.js';
+import { dropOrphanedSubComponents } from './query_cleanup.js';
 import { resolveLogonUser } from './logon_user.js';
 import { QUERY_ACCEPT_LIST, queryWriteMediaType } from './query.js';
 import { parseAggLevelXml } from './planning.js';
@@ -262,6 +263,8 @@ export interface CreatePlanningFilterArgs {
   operations?: PlanningFilterOperation[];
   package?: string;
   transport?: string;
+  /** Selections and embedded components taken over as they stand in another document. */
+  content?: { subComponents: string; selections: string };
 }
 
 /** bw_create_planning_filter — create a reusable filter on an aggregation level or another provider, with its restrictions. */
@@ -294,17 +297,20 @@ export async function bwCreatePlanningFilter(client: BwClient, args: CreatePlann
   const masterSystem = await resolveMasterSystem(client);
   const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const desc = escapeXml(args.description);
-  const shell =
+  const shell = dropOrphanedSubComponents(
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<Qry:queryResource xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:Qry="http://www.sap.com/bw/Query.ecore" xmlns:adtcore="http://www.sap.com/adt/core">\n` +
     `  <Qry:schemaVersion>1.0</Qry:schemaVersion>\n` +
+    (args.content?.subComponents ?? '') +
     `  <Qry:mainComponent xsi:type="Qry:Filter" id="${uid}" componentVersion="101" providerName="${level}" reusable="true" technicalName="${name}">\n` +
     `    <Qry:description default="false" value="${desc}"/>\n` +
     `    <Qry:entityProperties adtcore:changedAt="${now}" adtcore:changedBy="${responsible}" adtcore:createdAt="${now}" adtcore:createdBy="${responsible}" ` +
     `adtcore:description="${desc}" adtcore:language="${language}" adtcore:name="${name}" adtcore:type="SOB" adtcore:masterLanguage="${language}" ` +
     `adtcore:masterSystem="${masterSystem}" adtcore:responsible="${responsible}"/>\n` +
+    (args.content?.selections ?? '') +
     `  </Qry:mainComponent>\n` +
-    `</Qry:queryResource>`;
+    `</Qry:queryResource>`,
+  ).doc;
 
   const enq = `/sap/bw/modeling/comp/enq/${bwSeg(lower)}`;
   const lock = await client.rawPost(`${enq}?action=lock&compuid=${uid}`, '', {

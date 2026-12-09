@@ -223,3 +223,51 @@ export function useReusableFilter(doc: string, filter: ReusableFilter): string {
   }
   return out;
 }
+
+export interface FixedFilterExtract {
+  /** Per characteristic, the fixed filter values of the query as they stand in its document. */
+  selections: { infoObject: string; tokens: string[] }[];
+  /** The embedded components of the query; the filter keeps the ones its values refer to. */
+  subComponents: string;
+}
+
+const isFixedToken = (token: string) => !openTagOf(token).includes('usageType="asStartValue"');
+
+/**
+ * The fixed filter of a query, as the content of a reusable filter. The modeling tools turn a
+ * filter into a reusable one only when it restricts no key figure and uses no reusable filter
+ * yet; the default values stay with the query.
+ */
+export function extractFixedFilter(doc: string): FixedFilterExtract {
+  if (locateReusableFilter(doc)) {
+    throw new Error('The query uses a reusable filter already. Remove it first (remove_reusable_filter), then save the filter of the query as a new one.');
+  }
+  const region = ownRegion(doc);
+  const byCharacteristic = new Map<string, string[]>();
+  for (const m of doc.slice(region.start, region.end).matchAll(ELEMENT('selections', 'g'))) {
+    const open = openTagOf(m[0]);
+    const local = LOCAL_DIMENSION.exec(m[0])?.[0];
+    const tokens = ((local ? m[0].replace(local, '') : m[0]).match(ELEMENT('tokens', 'g')) ?? []).filter(isFixedToken);
+    if (tokens.length === 0) continue;
+    if (open.includes('xsi:type="Qry:KeyFigureFilterSelection"')) {
+      throw new Error('The filter of the query restricts a key figure, which a reusable filter cannot hold. Remove the key figure from the filter first.');
+    }
+    const infoObject = attr(open, 'infoObject');
+    if (!infoObject) continue;
+    byCharacteristic.set(infoObject, [...(byCharacteristic.get(infoObject) ?? []), ...tokens]);
+  }
+  if (byCharacteristic.size === 0) throw new Error('The query has no fixed filter values to save as a reusable filter.');
+  const main = doc.indexOf('<Qry:mainComponent');
+  return {
+    selections: [...byCharacteristic].map(([infoObject, tokens]) => ({ infoObject, tokens })),
+    subComponents: (doc.slice(0, main).match(ELEMENT('subComponents', 'g')) ?? []).join(''),
+  };
+}
+
+/** The selections of a reusable filter that holds the extracted values. */
+export function buildExtractedSelections(extract: FixedFilterExtract): string {
+  return extract.selections
+    .map((sel, i) => buildFilterSelection(`!VIRTUAL-${9000 + i}`, sel.infoObject, sel.tokens.join('')))
+    .join('');
+}
+
