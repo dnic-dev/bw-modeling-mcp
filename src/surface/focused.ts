@@ -171,12 +171,13 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
   {
     name: 'bw_activate',
     discriminator: 'operation',
-    purpose: 'Activate an object with the lock handle a write returned, check it without activating, release a lock, or activate a process chain.',
+    purpose: 'Activate an object with the lock handle a write returned, check it without activating, release a lock, activate a process chain, or generate a query again.',
     members: [
       op('activate', 'bw_activate'),
       op('check', 'bw_check'),
       op('unlock', 'bw_unlock'),
       op('activate_process_chain', 'bw_activate_process_chain'),
+      op('generate_query', 'bw_generate_query'),
     ],
   },
   {
@@ -297,6 +298,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
       op('update_structure', 'bw_update_structure'),
       op('create_variable', 'bw_create_variable'),
       op('update_variable', 'bw_update_variable'),
+      op('copy_component', 'bw_copy_query_component'),
       op('set_roles', 'bw_set_query_roles'),
     ],
   },

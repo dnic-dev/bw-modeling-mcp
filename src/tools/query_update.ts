@@ -1,5 +1,6 @@
 import { type ReusableFilter, readReusableFilter, removeReusableFilter, useReusableFilter } from './query_reusable_filter.js';
 import { reconcilePriorities } from './query_priorities.js';
+import { dropOrphanedSubComponents, orphanNote } from './query_cleanup.js';
 import {
   applyRuntimeProperties, fetchRuntimeRules, listRuntimeOptions, readRuntimeAttributes, writeRuntimeAttributes,
   type RuntimePropertyInput, type RuntimeRule,
@@ -790,7 +791,9 @@ export async function withQueryDocument(
     // The save runs in the language of the read: it rewrites the texts of that language.
     const client2 = createClientFromEnv(read.saveLanguage);
     const original = stripCheckMarkers(read.body);
-    const changed = mutate(original, { language: read.language });
+    const edited = mutate(original, { language: read.language });
+    const cleaned = edited === original ? { doc: edited, removed: [] } : dropOrphanedSubComponents(edited);
+    const changed = cleaned.doc;
     const mutated = await bindTextVariables(client2, prioritiesSettled ? changed : reconcilePriorities(original, changed));
 
     const csrf2 = await client2.getCsrfToken();
@@ -809,6 +812,7 @@ export async function withQueryDocument(
     const messages = parseCheckResult(putResponse.body);
     if (read.note) messages.push(read.note);
     messages.push(...emptyTextNote(mutated, read.language));
+    messages.push(...orphanNote(cleaned.removed));
     messages.push(...(await linkedComponentsNote(client, queryName)));
     await client.get(`${path}?forceCacheUpdate=true`, queryAccept());
     return { messages };

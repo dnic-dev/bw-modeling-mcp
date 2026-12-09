@@ -53,6 +53,7 @@ import { bwCreateVariable, CreateVariableArgs, type FormulaDimension, type Varia
 import { bwUpdateQueryLayout, bwUpdateQueryFilter, bwUpdateQueryKeyFigures, bwUpdateQuerySettings, EXCEPTION_AGGREGATION_TYPES, LayoutOperation, FilterOperation, KeyFigureOperation, UpdateQuerySettingsArgs } from './tools/query_update.js';
 import { bwUpdateQueryCharacteristic, UpdateQueryCharacteristicArgs } from './tools/query_characteristic.js';
 import { bwUpdateQueryCells, UpdateQueryCellsArgs } from './tools/query_cells.js';
+import { bwCopyQueryComponent, bwGenerateQuery, CopyComponentArgs, GenerateQueryArgs } from './tools/component_copy.js';
 import { bwUpdateQueryExceptions, UpdateQueryExceptionsArgs } from './tools/query_exceptions.js';
 import { bwUpdateQueryConditions, UpdateQueryConditionsArgs } from './tools/query_conditions.js';
 import {
@@ -4599,6 +4600,61 @@ const TOOL_DEFINITIONS = [
           },
         },
         required: ['query_name', 'operations'],
+      },
+    },
+    {
+      name: 'bw_copy_query_component',
+      description:
+        'Save a reusable query component under a new name: a restricted key figure, a calculated key figure, ' +
+        'a structure, a variable or a filter. The copy is a component of its own with the same definition on the ' +
+        'same InfoProvider; variables and key figures the source refers to are referred to by the copy as well, ' +
+        'not copied. A query is copied with bw_create_query and copy_from.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          type: {
+            type: 'string',
+            enum: ['rkf', 'ckf', 'structure', 'variable', 'filter'],
+            description: 'What the source is.',
+          },
+          source_name: {
+            type: 'string',
+            description: 'Technical name of the component to copy (e.g. "COMPONENT_NAME").',
+          },
+          target_name: {
+            type: 'string',
+            description: 'Technical name of the copy; must not exist yet.',
+          },
+          description: {
+            type: 'string',
+            description: 'Description of the copy; defaults to the description of the source.',
+          },
+          package: {
+            type: 'string',
+            description: 'Package of the copy (default "$TMP").',
+          },
+          transport_request: {
+            type: 'string',
+            description: 'Transport request, required for a transportable package.',
+          },
+        },
+        required: ['type', 'source_name', 'target_name'],
+      },
+    },
+    {
+      name: 'bw_generate_query',
+      description:
+        'Generate the runtime object of a query again, as "Generate Query" does in the modeling tools — ' +
+        'for a query whose generated program is outdated or broken. Nothing in the definition changes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query_name: {
+            type: 'string',
+            description: 'Technical name of the query (e.g. "QUERY_NAME").',
+          },
+        },
+        required: ['query_name'],
       },
     },
     {
@@ -9799,6 +9855,13 @@ async function handleToolCall(
 
       case 'bw_update_query_cells':
         text = await bwUpdateQueryCells(client, args as unknown as UpdateQueryCellsArgs);
+        break;
+
+      case 'bw_copy_query_component':
+        text = await bwCopyQueryComponent(client, args as unknown as CopyComponentArgs);
+        break;
+      case 'bw_generate_query':
+        text = await bwGenerateQuery(client, args as unknown as GenerateQueryArgs);
         break;
 
       case 'bw_update_query_exceptions':

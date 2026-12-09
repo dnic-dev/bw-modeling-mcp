@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Save a reusable query component under a new name** — `bw_copy_query_component` copies a restricted key figure, a calculated key figure, a structure, a variable or a filter to a new technical name on the same InfoProvider, with everything it defines. Components the source refers to are shared with the copy, not duplicated. Until now only queries could be copied.
+
+- **Generate a query again** — `bw_generate_query` regenerates the runtime object of a query, the "Generate Query" action of the modeling tools, and returns the message of the system. Available on BW/4HANA.
+
 - **Runtime properties of a query** — `bw_update_query_settings` takes `runtime_properties`: read mode, cache mode and cache usage, data integrity profile, operations in SAP HANA, OLAP effort, optimization, calculation with high precision, parallel processing and the further properties the system offers for a query. A value overrides what the InfoProvider gives the query, `null` lets the property follow the InfoProvider again, and an empty object lists every property with its values, their meaning and the default. The values are checked against the rules of the system, including how one property narrows another. `bw_get_query` shows the properties set on the query with their meaning.
 
 - **Cells: selection cell on an intersection, all member properties, duplicate, priorities** — `bw_update_query_cells` adds a selection cell at the intersection of two structure members (`add_selection_cell`), changes the key figure and the restrictions of a selection cell, and takes `properties` on every cell: visibility, highlighting, sign change, calculations, input readiness, disaggregation, currency and unit conversion, technical name, and on a formula cell the exception aggregation. `duplicate_cell` copies a cell to another intersection or as a help cell. `prioritize` decides which setting applies where a member of one structure meets a member of the other, per property or for all, and can reset the cells on a member so that none overrides it. `bw_get_query` shows the properties of each cell and the priorities per property.
@@ -44,6 +48,8 @@
 - **Formula variables by replacement path** — `bw_create_variable` with `variable_type: "Formula"` and `processing_type: "ReplacementPath"` creates a formula variable that takes its number from a characteristic (`iobj_name`): from its key, or from one of its attributes (`replacement_attribute`), optionally a bound of a range and a part of the value. A formula can then compute with the year of the calendar month in the drilldown, for instance. `bw_get_variable` returns the attribute and the cut, and query formulas accept such a variable as an operand. Verified on BW/4HANA and SAP BW 7.5.
 
 ### Fixed
+
+- **A variable no longer stays in a query after its last use is removed** — removing a structure member, a restriction or a filter value that was the only place a variable was used left the variable in the query, where it was still asked for on the variable screen. Every change to a query now takes out the variables and embedded components nothing refers to any more, and names them in the result. A query that carries such a leftover is cleaned by its next change.
 
 - **A property set on a structure member takes effect against the other structure** — in a query with two structures the setting of a member (decimals, scaling, sign change, highlighting, calculations, planning, conversions) was written without its entry in the priority list of that property, so where it met a member of the other structure with a setting of its own it was open which one applied. Every query change now keeps the priority lists in step, as the modeling tools do: a setting that is new or changed moves its member or cell to the top, one set back to the default and a removed element leave the list.
 

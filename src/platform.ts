@@ -297,6 +297,9 @@ const COLLECTION_NEEDS: Record<string, string[]> = {
   // The check of query components sits next to the component replication resource, and a
   // system publishes both or neither.
   bw_check_query_component: ['compreplication'],
+  // The generation service is a link of the query collection, not a collection; it is
+  // missing on the releases that lack the component check.
+  bw_generate_query: ['compreplication'],
 
   // The data flow graph. `bw_xref` walks the same edges one object at a time.
   bw_get_dataflow: ['dmod'],
