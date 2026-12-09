@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.3.0] — 2026-12-09
 
 ### Added
 
@@ -74,6 +74,12 @@
 - **A fixed currency or unit that does not fit the key figure is refused** — `fixed_currency` on a key figure that is not an amount, or `fixed_unit` on one that is not a quantity, was written and then silently dropped by the backend, and the call reported success. Such a call is now refused before anything is written, with the hint to change the key figure type in the same call; `unit_currency_infoobject` likewise applies to amounts and quantities only. The answer of an update now also lists the currency, unit or unit characteristic it set.
 
 - **A failed InfoObject activation reports what really changed** — BW can activate an InfoObject and then fail on an object using it, for example on the dictionary view of a CompositeProvider when a key figure used there becomes an amount. The InfoObject is then active in its new form, while the providers using it are inactive. `bw_update_infoobject` reported such a case as "saved but not activated, the active version is unchanged". It now reads the active version again after a failed activation: when it has changed, the answer says so (`activated: true`) and lists the objects using the InfoObject that are now inactive (`inactive_dependents`), so they can be activated again. When the active version is unchanged, for example because a provider using the InfoObject holds data, the answer stays as before. Verified on BW/4HANA with a key figure in an aDSO and a CompositeProvider, once without and once with data in the aDSO.
+
+### Notes
+
+- **Dependencies** — `fast-xml-parser` is raised from 4.x to 5.12.1 because of two advisories about slow parsing of crafted XML (GHSA-474x-hrwr-fgx4, GHSA-7cfw-w2rf-f3jc). The server only parses answers of its own BW system; what it reads from them is unchanged.
+
+- The default tool surface stays at 23 tools; the full one grows from 180 to 185 operations (`bw_update_query_conditions`, `bw_get_key_figure_folders`, `bw_update_key_figure_folders`, `bw_copy_query_component`, `bw_generate_query`). On a classic release 75 of them are offered; `bw_generate_query` is not, because the resource does not exist there.
 
 ## [2.2.0] — 2026-12-01
 

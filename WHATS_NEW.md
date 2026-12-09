@@ -8,6 +8,57 @@ For the complete, structured change history see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## What's New — v2.2.0 · BPC Business Process Flows
+
+The server reaches into embedded BPC for the first time: the process templates of a
+Business Process Flow and the instances running on them. Queries gain a consistency
+check and their planning settings. Nothing changes in the configuration, and no existing
+tool changes its behaviour.
+
+### 🧭 Business Process Flows
+
+- **Read a template in full** — activities with driving dimension and members, the
+  workspace of each activity, and what every action opens: workbook, query or web
+  application, with the variables it prefills from the context. An action that passes no
+  context is listed as a warning
+- **Change templates** — the new tool `bw_write_bpf` creates and copies templates, creates
+  a new version, validates and activates, and maintains activities and their actions. For a
+  workbook or query action it reads the variables itself and builds the assignment. A
+  released template is only changed through a new version
+- **Run process instances** — the new tool `bw_run_bpf` creates an instance, assigns
+  performers and reviewers, starts, suspends, resets, finalizes and archives it, and
+  completes, reopens, approves and rejects its activities. Every action is checked against
+  the status first and read back afterwards
+- **Monitor** — process monitor, the instances of a template, the to-do list of the calling
+  user and the activities that can be reopened
+
+The Business Process Flow tools use the services of the BPC web client for BW/4HANA and
+are not offered on SAP BW 7.5.
+
+### Queries
+
+- **Consistency check** — `bw_read` with type `query_check` runs the check of the modeling
+  tools on a query or a reusable component: elements that are referenced but not stored,
+  inconsistent entries, and whether the component is linked with copies on other providers
+- **Planning switches and variable order** — `bw_update_query_settings` sets input mode, new
+  lines and disaggregation, and the order of the variables on the variable screen
+- **Create in a package** — `bw_create_query` takes a package and a transport request
+
+### Also in this release
+
+- **Namespaces** — objects with a namespaced name (`/NS/OBJECT_NAME`) work as inputs of a
+  CompositeProvider, as process chains, as attributes and compounding parents of an
+  InfoObject, and under aggregation levels and planning objects
+- **Hosted server** — with `BW_OAUTH_SIGNING_SECRET` set, client registrations and refresh
+  tokens survive a recreated XSUAA binding
+- **Security policy** — `SECURITY.md` says how to report a vulnerability and which versions
+  receive fixes
+- **Tool surface** — 23 focused tools instead of 21, 180 operations instead of 137
+
+Details: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
 ## What's New — v2.1.1 · Fixes for Query Texts and Reference Characteristics
 
 A maintenance release on top of v2.1.0, whose highlights follow below. No tool was added

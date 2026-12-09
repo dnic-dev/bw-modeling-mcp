@@ -1,6 +1,6 @@
 {
   "name": "bw-modeling-mcp",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "MCP server for agentic AI-assisted development in SAP BW/4HANA",
   "type": "module",
   "main": "dist/index.js",
@@ -43,7 +43,7 @@
     "axios": "^1.7.0",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.4",
-    "fast-xml-parser": "^4.3.0"
+    "fast-xml-parser": "^5.12.1"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.8.0",
