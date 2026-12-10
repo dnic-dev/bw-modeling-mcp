@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Node validity in hierarchies with a time-dependent structure** — the nodes of `bw_create_hierarchy` and `bw_update_hierarchy` take `date_from` and `date_to` where the hierarchy structure of the characteristic is time-dependent; without them a node is valid from 1000-01-01 to 9999-12-31. A node may appear again for a period that does not overlap. `bw_get_hierarchy` shows the validity of every node that is not valid for all time. On a characteristic without a time-dependent hierarchy structure the two parameters are refused.
+
+### Fixed
+
+- **Hierarchies of a characteristic with a time-dependent hierarchy structure can be created and changed** — `bw_create_hierarchy` and `bw_update_hierarchy` sent the nodes without a validity, and the server refused every one of them with an error on the time interval. The nodes now carry their validity, the ones a replaced tree removes included. Verified on BW/4HANA: created, replaced with 1,885 nodes and activated.
+- **A value with a leading blank is a node of its own** — `bw_create_hierarchy` and `bw_update_hierarchy` removed the blanks around a value, so a hierarchy holding a value with a leading blank next to the same value without it was refused as containing a node twice, and could not be changed at all. Values are sent as given, and two values that differ only in case are two nodes as well. `bw_get_hierarchy` puts such a value in quotes.
+- **A failed tree replacement leaves no revised version behind** — when the server refused the new nodes, `bw_update_hierarchy` left the revised version it had opened for the change, an unchanged copy of the active one. It is removed again; a revised version that existed before the call stays.
+- **Errors of the hierarchy tools stay short** — a refused write answers with messages for every node, several megabytes for a large tree. The tools return the first ten and the number of the rest.
+
 ## [2.3.0] — 2026-12-09
 
 ### Added

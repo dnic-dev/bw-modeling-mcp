@@ -198,20 +198,26 @@ messages: the change is then saved in the inactive version and the active versio
 ### `bw_get_hierarchy` _(Read only)_
 Without `hierarchy_name`, the hierarchies of a characteristic with version, validity, levels and node
 count. With it, the tree: every node with its type (text node or characteristic value), name, text and
-node id, indented by level. The tool to find the node to filter on in `bw_query_data`, and to read a
+node id, indented by level. Under a time-dependent hierarchy structure a node that is not valid for all
+time shows its validity. The tool to find the node to filter on in `bw_query_data`, and to read a
 tree before changing it. BW/4HANA only.
 
 ### `bw_create_hierarchy`
 Create a hierarchy for a characteristic with hierarchies switched on and activate it. The tree is passed
 nested: a text node `{ "text_node": "NAME", "text": "...", "children": [...] }` groups other nodes, a
-value node `{ "value": "..." }` is a value of the characteristic and may have children of its own. Each
-node appears once in a hierarchy. `activate: false` keeps it as revised version. Hierarchies that are
-neither time- nor version-dependent. BW/4HANA only.
+value node `{ "value": "..." }` is a value of the characteristic and may have children of its own. A
+value is taken as given, blanks included. Each node appears once in a hierarchy. Where the hierarchy
+structure of the characteristic is time-dependent, a node takes `date_from` and `date_to` (`YYYY-MM-DD`,
+by default valid from 1000-01-01 to 9999-12-31) and may appear again for a period that does not overlap.
+`activate: false` keeps it as revised version. Not for hierarchies that are time-dependent as a whole or
+version-dependent. BW/4HANA only.
 
 ### `bw_update_hierarchy`
 Change the description and/or the tree of a hierarchy, then activate it. The tree is replaced as a
 whole: read it with `bw_get_hierarchy`, change it, and pass the complete new tree in the form
-`bw_create_hierarchy` takes. The hierarchy keeps its id, so the queries that use it keep working.
+`bw_create_hierarchy` takes, the validity of the nodes included where the hierarchy structure is
+time-dependent. The hierarchy keeps its id, so the queries that use it keep working. When the change
+cannot be saved, the active version stays as it was and no revised version is left behind.
 BW/4HANA only.
 
 ### `bw_delete_hierarchy`

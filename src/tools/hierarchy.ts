@@ -13,6 +13,10 @@ import { parseInfoObjectProps } from './infoobject.js';
  *     is inserted ("I") with no links, then changed ("C") to its final child and next links,
  *     node ids as plain numbers. A tree sent as finished rows kept a work process busy until
  *     it was cancelled.
+ *   - Where the hierarchy structure of the characteristic is time-dependent, every record
+ *     carries the validity of its node (DATEFROM, DATETO as YYYY-MM-DD), a delete record
+ *     included; the server refuses a record without one. Where it is not, the server ignores
+ *     the two fields.
  */
 
 const BASE = '/sap/bc/http/sap/bw4/v1';
@@ -57,6 +61,28 @@ function messagesOf(answer: unknown): string[] {
   const a = answer as { messages?: Array<{ message?: string }>; message?: { message?: string }; log?: Array<{ message?: string }> };
   const list = [...(a?.messages ?? []), ...(a?.log ?? []), ...(a?.message ? [a.message] : [])];
   return [...new Set(list.map((m) => m?.message ?? '').filter(Boolean))];
+}
+
+const MESSAGE_LIMIT = 10;
+
+/** At most MESSAGE_LIMIT messages, then how many were left out: one message per node adds up to megabytes. */
+function capMessages(messages: string[]): string[] {
+  return messages.length <= MESSAGE_LIMIT
+    ? messages
+    : [...messages.slice(0, MESSAGE_LIMIT), `… and ${messages.length - MESSAGE_LIMIT} more message(s).`];
+}
+
+/** A failed write as a short error: the messages of the answer instead of its whole body. */
+function writeError(what: string, err: unknown): Error {
+  const text = err instanceof Error ? err.message : String(err);
+  const split = text.indexOf('\n');
+  const status = split < 0 ? text : text.slice(0, split);
+  let messages: string[] = [];
+  if (split >= 0) {
+    try { messages = messagesOf(JSON.parse(text.slice(split + 1))); } catch { /* not a JSON answer */ }
+  }
+  const detail = messages.length ? capMessages(messages).join(' ') : text.slice(split + 1, split + 1 + 1000);
+  return new Error(split < 0 ? `${what}: ${status.slice(0, 1000)}` : `${what}: ${detail} (${status})`);
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────────
@@ -152,6 +178,12 @@ export function buildTree(rows: HierarchyNodeRow[]): { roots: HierarchyNodeRow[]
   return { roots, children };
 }
 
+export const VALID_FROM = '1000-01-01';
+export const VALID_TO = '9999-12-31';
+const isDate = (d: string | undefined): d is string => !!d && !/^0{4}-?0{2}-?0{2}$/.test(d);
+/** Whether the node carries a validity of its own, as it does under a time-dependent hierarchy structure. */
+const hasValidity = (r: HierarchyNodeRow) => isDate(r.DATEFROM) || isDate(r.DATETO);
+
 function renderTree(rows: HierarchyNodeRow[], characteristic: string): string[] {
   const { roots, children } = buildTree(rows);
   const lines: string[] = [];
@@ -160,7 +192,12 @@ function renderTree(rows: HierarchyNodeRow[], characteristic: string): string[] 
       const kind = n.IOBJNM === TEXT_NODE ? 'text node' : n.IOBJNM === characteristic ? 'value' : n.IOBJNM;
       const text = n.NODEDESCRIPTION ? `  ${n.NODEDESCRIPTION}` : '';
       const link = n.LINK ? '  (link)' : '';
-      lines.push(`${'  '.repeat(depth + 1)}${n.NODENAME}  [${kind}]${text}${link}  id=${Number(n.NODEID)}`);
+      // A name with a blank at either end is quoted, since the blank is part of the value.
+      const name = n.NODENAME !== n.NODENAME.trim() ? JSON.stringify(n.NODENAME) : n.NODENAME;
+      const valid = hasValidity(n) && !(n.DATEFROM === VALID_FROM && n.DATETO === VALID_TO)
+        ? `  valid ${n.DATEFROM} – ${n.DATETO}`
+        : '';
+      lines.push(`${'  '.repeat(depth + 1)}${name}  [${kind}]${text}${link}${valid}  id=${Number(n.NODEID)}`);
       walk(children.get(String(Number(n.NODEID))) ?? [], depth + 1);
     }
   };
@@ -212,6 +249,9 @@ export async function bwGetHierarchy(client: BwClient, args: GetHierarchyArgs): 
     `Version:        ${header.objvers === 'A' ? 'active' : 'revised (M)'}${header.version ? `, hierarchy version ${header.version}` : ''}`,
     ...(date(header.datefrom) || header.dateto !== '9999-12-31' ? [`Valid:          ${date(header.datefrom) || '…'} – ${header.dateto}`] : []),
     `Nodes:          ${nodes.length}`,
+    ...(nodes.some(hasValidity)
+      ? [`Structure:      time-dependent; a node is valid ${VALID_FROM} – ${VALID_TO} unless stated`]
+      : []),
     `Hierarchy id:   ${header.hieid}`,
     '',
     ...renderTree(nodes, cha),
@@ -234,6 +274,10 @@ export interface HierarchyNodeInput {
   text?: string;
   /** A characteristic value node: the value. */
   value?: string;
+  /** Time-dependent hierarchy structure: first day the node is valid (YYYY-MM-DD), default 1000-01-01. */
+  date_from?: string;
+  /** Time-dependent hierarchy structure: last day the node is valid (YYYY-MM-DD), default 9999-12-31. */
+  date_to?: string;
   children?: HierarchyNodeInput[];
 }
 
@@ -254,13 +298,10 @@ export interface ChangeRecord {
   PARENTID: number;
   CHILDID: number;
   NEXTID: number;
+  DATEFROM?: string;
+  DATETO?: string;
 }
 
-/**
- * The change log the maintenance app writes for a tree: every node inserted without links,
- * then every node with a child or a next sibling changed to its final links. Node ids start at
- * `firstId`, so a replacement tree does not reuse the ids of the nodes it removes.
- */
 /** How the values of a characteristic are keyed: conversion routine, data type and length. */
 export interface NodeKeyFormat {
   conversionRoutine: string;
@@ -281,18 +322,52 @@ export function internalNodeName(name: string, format?: NodeKeyFormat): string {
   return format.conversionRoutine === 'ALPHA' || format.dataType === 'NUMC' ? name.padStart(format.length, '0') : name;
 }
 
-async function readNodeKeyFormat(client: BwClient, characteristic: string): Promise<NodeKeyFormat | undefined> {
+/** What a write needs to know about the characteristic; a part that could not be read is undefined. */
+interface CharacteristicFacts {
+  format?: NodeKeyFormat;
+  /** Whether the hierarchy structure is time-dependent, so that every node has a validity. */
+  timeDependent?: boolean;
+}
+
+async function readCharacteristicFacts(client: BwClient, characteristic: string): Promise<CharacteristicFacts> {
   try {
     const { body } = await client.get(`/sap/bw/modeling/iobj/${bwSeg(characteristic.toLowerCase())}/a`, MEDIA_TYPES['iobj']);
     const props = parseInfoObjectProps(body);
     const length = Number(props.length);
-    return Number.isFinite(length) && length > 0
-      ? { conversionRoutine: props.conversionRoutine.toUpperCase(), dataType: props.dataType.toUpperCase(), length }
-      : undefined;
+    const hierarchyTag = /<(?:[\w.-]+:)?hierarchyProperties\b[^>]*>/.exec(body)?.[0];
+    return {
+      format: Number.isFinite(length) && length > 0
+        ? { conversionRoutine: props.conversionRoutine.toUpperCase(), dataType: props.dataType.toUpperCase(), length }
+        : undefined,
+      timeDependent: hierarchyTag ? /\btimeDependency="TIME_DEPENDENT_STRUCTURE"/.test(hierarchyTag) : undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
+
+function isoDate(value: unknown, parameter: string): string {
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(String(value).trim());
+  const iso = m ? `${m[1]}-${m[2]}-${m[3]}` : '';
+  const parsed = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : undefined;
+  if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== iso) {
+    throw new Error(`${parameter} must be a date in the form YYYY-MM-DD, got ${JSON.stringify(value)}.`);
+  }
+  return iso;
+}
+
+/**
+ * The change log the maintenance app writes for a tree: every node inserted without links,
+ * then every node with a child or a next sibling changed to its final links. Node ids start at
+ * `firstId`, so a replacement tree does not reuse the ids of the nodes it removes.
+ *
+ * `timeDependent` says whether the hierarchy structure of the characteristic is time-dependent:
+ * true gives every node a validity, false refuses one, and undefined (not known) sends the
+ * validity, which the server ignores where the structure is not time-dependent.
+ *
+ * A value is sent as given, blanks included: a characteristic can hold a value with a leading
+ * blank next to the same value without it, and both can be nodes of one hierarchy.
+ */
 
 export function buildChangeLog(
   hieid: string,
@@ -300,16 +375,29 @@ export function buildChangeLog(
   roots: HierarchyNodeInput[],
   firstId = 1,
   valueFormat?: NodeKeyFormat,
+  timeDependent?: boolean,
 ): ChangeRecord[] {
-  const nameOf = (input: HierarchyNodeInput): string => {
-    const raw = String(input.text_node !== undefined ? input.text_node : input.value).trim();
-    return input.text_node !== undefined
-      ? internalNodeName(raw.toUpperCase(), TEXT_NODE_FORMAT)
-      : internalNodeName(raw, valueFormat);
+  const nameOf = (input: HierarchyNodeInput): string =>
+    input.text_node !== undefined
+      ? internalNodeName(String(input.text_node).trim().toUpperCase(), TEXT_NODE_FORMAT)
+      : internalNodeName(String(input.value), valueFormat);
+  const validityOf = (input: HierarchyNodeInput, name: string): { from: string; to: string } => {
+    if (timeDependent === false && (input.date_from !== undefined || input.date_to !== undefined)) {
+      throw new Error(
+        `Node ${JSON.stringify(name)} has date_from/date_to, but the hierarchy structure of ${characteristic} is not time-dependent.`,
+      );
+    }
+    const from = input.date_from !== undefined ? isoDate(input.date_from, 'date_from') : VALID_FROM;
+    const to = input.date_to !== undefined ? isoDate(input.date_to, 'date_to') : VALID_TO;
+    if (from > to) throw new Error(`Node ${JSON.stringify(name)}: date_from ${from} is after date_to ${to}.`);
+    return { from, to };
   };
-  interface Flat { id: number; input: HierarchyNodeInput; level: number; parent: number; child: number; next: number }
+  interface Flat {
+    id: number; input: HierarchyNodeInput; name: string; from: string; to: string;
+    level: number; parent: number; child: number; next: number;
+  }
   const flat: Flat[] = [];
-  const names = new Set<string>();
+  const names = new Map<string, Array<{ from: string; to: string }>>();
   let nextId = firstId;
   const add = (nodes: HierarchyNodeInput[], level: number, parent: number): number[] => {
     const ids: number[] = [];
@@ -319,11 +407,21 @@ export function buildChangeLog(
         throw new Error('Each node needs exactly one of text_node or value.');
       }
       const name = nameOf(input);
-      if (!name) throw new Error('A node name or value may not be empty.');
-      const key = `${isText ? TEXT_NODE : characteristic}/${name.toUpperCase()}`;
-      if (names.has(key)) throw new Error(`Node ${name} occurs twice; a node may appear only once in a hierarchy.`);
-      names.add(key);
-      const f: Flat = { id: nextId++, input, level, parent, child: 0, next: 0 };
+      if (!name.trim()) throw new Error('A node name or value may not be empty.');
+      const validity = validityOf(input, name);
+      // Under a time-dependent structure a node may occur again for another period.
+      const key = `${isText ? TEXT_NODE : characteristic}/${name}`;
+      const seen = names.get(key) ?? [];
+      if (seen.some((v) => timeDependent === false || (v.from <= validity.to && validity.from <= v.to))) {
+        throw new Error(
+          `Node ${JSON.stringify(name)} occurs twice; a node may appear only once in a hierarchy` +
+            (timeDependent === false
+              ? '.'
+              : ' (under a time-dependent hierarchy structure: once at a time, with date_from/date_to that do not overlap).'),
+        );
+      }
+      names.set(key, [...seen, validity]);
+      const f: Flat = { id: nextId++, input, name, ...validity, level, parent, child: 0, next: 0 };
       flat.push(f);
       ids.push(f.id);
       f.child = add(input.children ?? [], level + 1, f.id)[0] ?? 0;
@@ -336,7 +434,7 @@ export function buildChangeLog(
 
   const record = (f: Flat, action: 'I' | 'C'): ChangeRecord => {
     const isText = f.input.text_node !== undefined;
-    const name = nameOf(f.input);
+    const name = f.name;
     const text = isText ? (f.input.text ?? String(f.input.text_node).trim().toUpperCase()) : '';
     return {
       ACTION: action,
@@ -355,6 +453,7 @@ export function buildChangeLog(
       PARENTID: f.parent,
       CHILDID: action === 'I' ? 0 : f.child,
       NEXTID: action === 'I' ? 0 : f.next,
+      ...(timeDependent !== false ? { DATEFROM: f.from, DATETO: f.to } : {}),
     };
   };
   return [
@@ -395,6 +494,8 @@ export function deleteRecords(hieid: string, rows: HierarchyNodeRow[]): ChangeRe
     PARENTID: Number(r.PARENTID),
     CHILDID: Number(r.CHILDID),
     NEXTID: Number(r.NEXTID),
+    // The validity as read: the server checks it on a delete record as well.
+    ...(hasValidity(r) ? { DATEFROM: r.DATEFROM, DATETO: r.DATETO } : {}),
   }));
 }
 
@@ -407,7 +508,7 @@ function parseAnswer(body: string): { success?: boolean; hieid?: string; objvers
 async function activate(session: BwClient, headers: Record<string, string>, hieid: string): Promise<{ ok: boolean; messages: string[] }> {
   const { body } = await session.rawPost(`${BASE}/data/hierarchies/${encodeURIComponent(hieid)}/versions/M/activate`, '', headers);
   const answer = parseAnswer(body);
-  return { ok: answer.success === true, messages: messagesOf(answer) };
+  return { ok: answer.success === true, messages: capMessages(messagesOf(answer)) };
 }
 
 export interface CreateHierarchyArgs {
@@ -446,18 +547,20 @@ export async function bwCreateHierarchy(client: BwClient, args: CreateHierarchyA
     // A failed node write leaves an empty revised hierarchy behind; it is removed again.
     const discard = () => session.rawDelete(base, write).catch(() => {/* best effort */});
 
-    const log = buildChangeLog(hieid, cha, args.nodes, 1, await readNodeKeyFormat(session, cha));
+    let log: ChangeRecord[];
     let saved;
     try {
+      const facts = await readCharacteristicFacts(session, cha);
+      log = buildChangeLog(hieid, cha, args.nodes, 1, facts.format, facts.timeDependent);
       saved = await session.rawPut(`${base}/content`, JSON.stringify(log), write);
     } catch (err) {
       await discard();
-      throw err;
+      throw writeError('The nodes were not saved', err);
     }
     const savedAnswer = parseAnswer(saved.body);
     if (!savedAnswer.success) {
       await discard();
-      throw new Error(`The nodes were not saved: ${messagesOf(savedAnswer).join(' ') || saved.body.slice(0, 500)}`);
+      throw new Error(`The nodes were not saved: ${capMessages(messagesOf(savedAnswer)).join(' ') || saved.body.slice(0, 500)}`);
     }
 
     const result: Record<string, unknown> = {
@@ -533,29 +636,47 @@ export async function bwUpdateHierarchy(client: BwClient, args: UpdateHierarchyA
 
     // Changes go to the revised version. An active hierarchy without one gets it the way the
     // maintenance app does: saving the header of the active version copies it to a revised one.
+    let opened = false;
     if (!(await revisedExists())) {
       await putHeader('A');
       if (!(await revisedExists())) throw new Error('No revised version of the hierarchy could be opened for the change.');
+      opened = true;
     }
     const applied: string[] = [];
 
-    if (args.description !== undefined) {
-      await putHeader('M', args.description);
-      applied.push('description changed');
-    }
+    try {
+      if (args.description !== undefined) {
+        await putHeader('M', args.description);
+        applied.push('description changed');
+      }
 
-    if (args.nodes) {
-      const { data: rows } = await getJson<HierarchyNodeRow[]>(session, `/data/hierarchies/${id}/versions/M/content?depth=99`);
-      const old = rows ?? [];
-      const firstId = old.reduce((m, r) => Math.max(m, Number(r.NODEID)), 0) + 1;
-      const format = await readNodeKeyFormat(session, cha);
-      const log = [...deleteRecords(hieid, old), ...buildChangeLog(hieid, cha, args.nodes, firstId, format)];
-      const { etag } = await headerOf('M');
-      const put = await session.rawPut(`${BASE}/data/hierarchies/${id}/versions/M/content`, JSON.stringify(log),
-        etag ? { ...write, 'If-Match': etag } : write);
-      const answer = parseAnswer(put.body);
-      if (!answer.success) throw new Error(`The nodes were not saved: ${messagesOf(answer).join(' ') || put.body.slice(0, 500)}`);
-      applied.push(`tree replaced: ${old.length} node(s) removed, ${log.filter((r) => r.ACTION === 'I').length} inserted`);
+      if (args.nodes) {
+        const { data: rows } = await getJson<HierarchyNodeRow[]>(session, `/data/hierarchies/${id}/versions/M/content?depth=99`);
+        const old = rows ?? [];
+        const firstId = old.reduce((m, r) => Math.max(m, Number(r.NODEID)), 0) + 1;
+        const facts = await readCharacteristicFacts(session, cha);
+        // Without the properties of the characteristic, the nodes it has now tell: they carry a validity or not.
+        const timeDependent = facts.timeDependent ?? (old.length ? old.some(hasValidity) : undefined);
+        const log = [...deleteRecords(hieid, old), ...buildChangeLog(hieid, cha, args.nodes, firstId, facts.format, timeDependent)];
+        const { etag } = await headerOf('M');
+        let put;
+        try {
+          put = await session.rawPut(`${BASE}/data/hierarchies/${id}/versions/M/content`, JSON.stringify(log),
+            etag ? { ...write, 'If-Match': etag } : write);
+        } catch (err) {
+          throw writeError('The nodes were not saved', err);
+        }
+        const answer = parseAnswer(put.body);
+        if (!answer.success) {
+          throw new Error(`The nodes were not saved: ${capMessages(messagesOf(answer)).join(' ') || put.body.slice(0, 500)}`);
+        }
+        applied.push(`tree replaced: ${old.length} node(s) removed, ${log.filter((r) => r.ACTION === 'I').length} inserted`);
+      }
+    } catch (err) {
+      // A revised version this call opened is a plain copy of the active one; it goes again.
+      // One that was there before holds changes of its own and stays.
+      if (opened) await session.rawDelete(`${BASE}/data/hierarchies/${id}/versions/M`, write).catch(() => {/* best effort */});
+      throw err;
     }
 
     const result: Record<string, unknown> = { success: true, characteristic: cha, hierarchy_name: header.hienm, hierarchy_id: hieid, applied };

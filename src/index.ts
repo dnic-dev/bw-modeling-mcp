@@ -3165,7 +3165,8 @@ const TOOL_DEFINITIONS = [
       description:
         'Read the hierarchies of a characteristic. Without hierarchy_name: the hierarchies the characteristic ' +
         'has, with version, validity, levels and node count. With hierarchy_name: the tree — every node with its ' +
-        'type (text node or characteristic value), name, text and node id, indented by level. Use it to find the ' +
+        'type (text node or characteristic value), name, text and node id, indented by level, and under a ' +
+        'time-dependent hierarchy structure the validity of a node that is not valid for all time. Use it to find the ' +
         'node to filter on in bw_query_data, and to read a tree before changing it with bw_update_hierarchy.',
       inputSchema: {
         type: 'object',
@@ -3183,8 +3184,11 @@ const TOOL_DEFINITIONS = [
       description:
         'Create a hierarchy for a characteristic and activate it. The tree is passed nested: a text node ' +
         '{ "text_node": "NAME", "text": "...", "children": [...] } groups other nodes; a value node { "value": "..." } ' +
-        'is a value of the characteristic (it may have children too). Each node appears once. The characteristic ' +
-        'must have hierarchies switched on. Not time-dependent and not version-dependent hierarchies only.',
+        'is a value of the characteristic (it may have children too). A value is taken as given, blanks included. ' +
+        'Each node appears once. Where the hierarchy structure of the characteristic is time-dependent, a node takes ' +
+        '"date_from" and "date_to" (YYYY-MM-DD; default valid for all time) and may appear again for another period. ' +
+        'The characteristic must have hierarchies switched on. Not for hierarchies that are time-dependent as a ' +
+        'whole or version-dependent.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -3193,7 +3197,9 @@ const TOOL_DEFINITIONS = [
           description: { type: 'string', description: 'Description of the hierarchy (up to 60 characters).' },
           nodes: {
             type: 'array',
-            description: 'Top-level nodes of the tree, each { text_node, text?, children? } or { value, children? }.',
+            description:
+              'Top-level nodes of the tree, each { text_node, text?, children? } or { value, children? }; ' +
+              'date_from/date_to on a node under a time-dependent hierarchy structure.',
             items: { type: 'object' },
           },
           activate: { type: 'boolean', description: 'Activate after saving (default true); false keeps it as revised version.' },
@@ -3206,7 +3212,9 @@ const TOOL_DEFINITIONS = [
       description:
         'Change a hierarchy: its description and/or its tree, then activate it. The tree is replaced as a whole, ' +
         'not merged — read it with bw_get_hierarchy, change it, and pass the complete new tree in the same nested ' +
-        'form bw_create_hierarchy takes. The hierarchy keeps its id, so queries that use it keep working.',
+        'form bw_create_hierarchy takes, node validity (date_from, date_to) included where the hierarchy structure ' +
+        'is time-dependent. The hierarchy keeps its id, so queries that use it keep working. A change that fails ' +
+        'leaves the active version as it was.',
       inputSchema: {
         type: 'object',
         properties: {
