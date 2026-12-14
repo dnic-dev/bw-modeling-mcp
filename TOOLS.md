@@ -1,6 +1,6 @@
 # Tools Reference
 
-Every tool the server exposes — 185 in total — with what it does and the parameters that matter.
+Every tool the server exposes — 186 in total — with what it does and the parameters that matter.
 Tools marked _(Read only)_ change nothing in BW; everything else writes, activates, runs, or unlocks.
 A writing tool refuses a parameter it does not declare and names the ones it takes, so a misspelt
 parameter cannot be reported as applied.
@@ -43,7 +43,7 @@ full list keeps working.
 | `bw_write_composite_provider` | `operation` | `create` (create_composite_provider), `update` (update_composite_provider) |
 | `bw_write_transformation` | `operation` | `create` (create_transformation), `update_rule` (update_transformation), `set_routine` (set_transformation_routine), `set_expert_routine` (set_transformation_expert_routine), `set_routine_fields` (set_transformation_routine_fields), `delete_routine` (delete_transformation_routine), `set_runtime` (set_transformation_runtime), `update_settings` (update_transformation_settings), `rule_group` (update_transformation_rule_group) |
 | `bw_write_dtp` | `operation` | `create` (create_dtp), `update` (update_dtp), `set_filter_routine` (set_dtp_filter_routine) |
-| `bw_write_datasource` | `operation` | `create` (create_datasource), `set_fields` (set_datasource_fields), `change_delta` (change_datasource_delta) |
+| `bw_write_datasource` | `operation` | `create` (create_datasource), `replicate` (replicate_datasource), `set_fields` (set_datasource_fields), `change_delta` (change_datasource_delta) |
 | `bw_write_open_hub` | `operation` | `create` (create_open_hub), `update` (update_open_hub) |
 | `bw_write_query` | `operation` | `create` (create_query), `update_layout` (update_query_layout), `update_filter` (update_query_filter), `update_key_figures` (update_query_key_figures), `update_characteristic` (update_query_characteristic), `update_cells` (update_query_cells), `update_exceptions` (update_query_exceptions), `update_conditions` (update_query_conditions), `update_settings` (update_query_settings), `create_rkf` (create_rkf), `update_rkf` (update_rkf), `create_ckf` (create_ckf), `update_ckf` (update_ckf), `update_key_figure_folders` (update_key_figure_folders), `create_structure` (create_structure), `update_structure` (update_structure), `create_variable` (create_variable), `update_variable` (update_variable), `copy_component` (copy_query_component), `set_roles` (set_query_roles) |
 | `bw_write_planning` | `operation` | `create_aggregation_level` (create_aggregation_level), `update_aggregation_level` (update_aggregation_level), `create_function` (create_planning_function), `update_function` (update_planning_function), `create_sequence` (create_planning_sequence), `update_sequence` (update_planning_sequence), `create_filter` (create_planning_filter), `update_filter` (update_planning_filter), `create_conversion_type` (create_conversion_type) |
@@ -366,10 +366,13 @@ List all DataSources available under a logical source system. Recursively traver
 Read the complete structure of a DataSource (RSDS): metadata (status, delta type, direct access, application component, package, timestamps), all fields with type, length, transfer flag, key flag, position, selection options, conversion exit, and unit/currency reference, plus active adapter configuration (ODP, HANA, File, CSV). Output format: `text` (default human-readable summary) or `raw` (XML from BW). A DataSource without a delta process shows `none (full loads only)`; one without an active adapter says so, and a classic file DataSource points to its InfoPackages, where the file settings are kept.
 
 ### `bw_list_remote_entities` _(Read only)_
-List the remote entities (HANA views / virtual tables) a source system exposes as a DataSource basis — the value help Eclipse shows on the DataSource proposal page. Each entity's `technical_name` is exactly what binds into `bw_create_datasource`.
+List what a source system offers as a DataSource basis — the value help the DataSource wizard shows. On a HANA source system (local schema, SDA, SDI): the remote entities (HANA views / virtual tables); each `technical_name` binds into `bw_create_datasource` as `hana_entity`. On an ODP source system: the ODPs of its context with semantics (facts, attributes, texts, hierarchies) and description; each `odp_name` binds into `bw_create_datasource` as `odp_name`. Other source system types are refused.
 
 ### `bw_create_datasource`
-Create a DataSource (RSDS) on a remote entity from the server's field proposal, leaving it inactive. The server derives the complete field and segment structure from the entity — no field, key or partitioning editing. Local objects only (`$TMP`), no transport handling. The HANA entity binds through the adapter's `externalObject` attribute rather than by name equality, so take `hana_entity` from `bw_list_remote_entities`. Activate separately with `bw_activate` (`object_type` "rsds").
+Create a DataSource (RSDS) from the server's field proposal, leaving it inactive. On a HANA source system (local schema, SDA, SDI) it is based on a remote entity (`hana_entity`); on an ODP source system of any context (BW, SAPI, ABAP CDS and others) on an ODP (`odp_name`, e.g. `OBJECT_NAME$F`), and the DataSource type follows the ODP semantics. The server derives the complete field and segment structure, delta process and adapter from the source object — no field, key or partitioning editing. The source object is looked up first: a missing or ambiguous ODP and an unsupported source system type are refused before anything is created. Local objects only (`$TMP`), no transport handling. Take the source object from `bw_list_remote_entities`. Activate separately with `bw_activate` (`object_type` "rsds").
+
+### `bw_replicate_datasource`
+Replicate an existing ODP or HANA DataSource from its source object, as "Update DataSource" does in the modeling tools: fields the source added are taken over and transferred, fields it dropped are removed, and types, keys and the delta process follow the source. Fields that existed keep their transfer flag. Returns the added, removed and changed fields and activates the DataSource afterwards (`activate: false` leaves it inactive). With `check_only` nothing is changed — use it to find a DataSource that lags behind its source. Transformations reading the DataSource need a rule for each new field afterwards (`bw_update_transformation`).
 
 ### `bw_change_datasource_delta`
 Change the delta process of a DataSource (`deltaProperties`). Full read-modify-write; leaves the object inactive for a separate `bw_activate`.
@@ -865,6 +868,6 @@ Run the activation checks of one BW object without activating it, as "Check" in 
 Release a lock on a BW object without activating (discard changes).
 
 ### `bw_delete`
-Delete a BW object. Works for aDSO, InfoObject, InfoArea, and other types, including planning sequences (`plsq`), planning filters (`filter`) and conversion types (`ctrt`, `uomt`); a filter still used by a planning sequence is refused with the sequence named. The lock is released also when the delete is refused. A variable is deleted with `object_type: "variable"`; one named under `query` or `elem` is recognised and deleted the same way, so its name can be used again.
+Delete a BW object. Works for aDSO, InfoObject, InfoArea, DataSource (`rsds`, with `source_system`), and other types, including planning sequences (`plsq`), planning filters (`filter`) and conversion types (`ctrt`, `uomt`); a filter still used by a planning sequence is refused with the sequence named. The lock is released also when the delete is refused. A variable is deleted with `object_type: "variable"`; one named under `query` or `elem` is recognised and deleted the same way, so its name can be used again.
 
 ---

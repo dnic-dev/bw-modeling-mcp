@@ -87,7 +87,7 @@ import {
   UpdateVariableArgs,
 } from './tools/elem_write.js';
 import { bwListContents } from './tools/repository.js';
-import { bwListSourceSystems, bwListDatasources, bwGetSourceSystem, bwGetDatasource, bwPreviewDatasource, bwListRemoteEntities, bwCreateDatasource, bwChangeDatasourceDelta, bwSetDatasourceFields } from './tools/datasource.js';
+import { bwListSourceSystems, bwListDatasources, bwGetSourceSystem, bwGetDatasource, bwPreviewDatasource, bwListRemoteEntities, bwCreateDatasource, bwChangeDatasourceDelta, bwSetDatasourceFields, bwReplicateDatasource } from './tools/datasource.js';
 import { bwGetDataflow } from './tools/dataflow.js';
 import { bwQueryStatistics } from './tools/query_statistics.js';
 import { bwListAfoWorkbooks, bwGetAfoWorkbook } from './tools/afo_workbooks.js';
@@ -2194,17 +2194,22 @@ const TOOL_DEFINITIONS = [
         'A variable is deleted with object_type "variable"; a variable named under "query" or "elem" is recognised and deleted the same way. ' +
         'Planning sequences ("plsq"), planning filters ("filter") and conversion types ("ctrt", "uomt") are ' +
         'deleted on their active path; a filter still used by a sequence is refused with the sequence named. ' +
+        'A DataSource (object_type "rsds") is deleted together with its source_system. ' +
         'Dependency note: delete aDSOs before their InfoObjects, not the other way around.',
       inputSchema: {
         type: 'object',
         properties: {
           object_type: {
             type: 'string',
-            description: 'BW object type: adso, iobj, trfn, dtpa, query (alias elem), variable, etc.',
+            description: 'BW object type: adso, iobj, trfn, dtpa, rsds, query (alias elem), variable, etc.',
           },
           object_name: {
             type: 'string',
             description: 'Technical object name (e.g. "OBJECT_NAME").',
+          },
+          source_system: {
+            type: 'string',
+            description: 'Source system of the DataSource (e.g. "LSYS_NAME"). Required for object_type "rsds" only.',
           },
         },
         required: ['object_type', 'object_name'],
@@ -5725,20 +5730,22 @@ const TOOL_DEFINITIONS = [
     {
       name: 'bw_list_remote_entities',
       description:
-        'List the remote entities (HANA views / virtual tables) a source system exposes as a ' +
-        'DataSource basis — read-only discovery (the value help Eclipse shows on the DataSource ' +
-        'proposal page). Each entity\'s technical_name is exactly what binds into bw_create_datasource ' +
-        'as the HANA entity. Use this to find a valid hana_entity before creating a DataSource.',
+        'List what a source system offers as a DataSource basis — read-only discovery (the value help ' +
+        'the DataSource wizard shows). On a HANA source system (local schema, SDA, SDI): the remote ' +
+        'entities (HANA views / virtual tables); each technical_name binds into bw_create_datasource as ' +
+        'hana_entity. On an ODP source system: the ODPs of its context (e.g. "NAME$F" facts, "NAME$P" ' +
+        'attributes, "NAME$T" texts, "NAME$H" hierarchies), with semantics and description; each odp_name ' +
+        'binds into bw_create_datasource as odp_name. Other source system types are refused.',
       inputSchema: {
         type: 'object',
         properties: {
           source_system: {
             type: 'string',
-            description: 'Logical source system name (e.g. "LSYS_NAME"). A HANA/SDA/SDI source system.',
+            description: 'Logical source system name (e.g. "LSYS_NAME"). A HANA (local, SDA, SDI) or ODP source system.',
           },
           search_pattern: {
             type: 'string',
-            description: 'Wildcard pattern filtering on technicalName (default "*" for all).',
+            description: 'Wildcard pattern on the entity or ODP name (default "*" for all), e.g. "NAME*".',
           },
           result_size: {
             type: 'number',
@@ -5749,14 +5756,56 @@ const TOOL_DEFINITIONS = [
       },
     },
     {
+      name: 'bw_replicate_datasource',
+      description:
+        'Replicate an existing DataSource from its source object (the ODP or the HANA remote entity), as ' +
+        '"Update DataSource" / "Replicate Metadata" does in the modeling tools: fields the source added are ' +
+        'taken over (transferred), fields it dropped are removed, and changed types, keys and the delta ' +
+        'process follow the source. Fields that existed keep their transfer flag. The result lists the added, ' +
+        'removed and changed fields. With check_only nothing is changed — use it to find a DataSource that ' +
+        'lags behind its source. The DataSource is activated afterwards unless activate is false. ' +
+        'Transformations reading the DataSource need a rule for every new field afterwards ' +
+        '(bw_update_transformation).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          datasource_name: {
+            type: 'string',
+            description: 'Technical name of the DataSource (e.g. "DS_NAME").',
+          },
+          source_system: {
+            type: 'string',
+            description: 'Logical source system of the DataSource (e.g. "LSYS_NAME").',
+          },
+          check_only: {
+            type: 'boolean',
+            description: 'Only compare with the source and report the differences; change nothing (default false).',
+          },
+          activate: {
+            type: 'boolean',
+            description: 'Activate the DataSource after taking the changes over (default true).',
+          },
+          transport: {
+            type: 'string',
+            description: 'Transport request for a DataSource that is not a local object.',
+          },
+        },
+        required: ['datasource_name', 'source_system'],
+      },
+    },
+    {
       name: 'bw_create_datasource',
       description:
-        'Create a DataSource (RSDS) on top of a remote entity from the server\'s field proposal, ' +
-        'leaving it inactive. The server derives the complete field/segment structure from the ' +
-        'remote entity — no field, key, or partitioning editing is supported (v1). ' +
+        'Create a DataSource (RSDS) from the server\'s field proposal, leaving it inactive. The server ' +
+        'derives the complete field/segment structure from the source object. Two source system kinds: ' +
+        'a HANA source system (local schema, SDA, SDI) with a remote entity as hana_entity, or an ODP ' +
+        'source system (any context, e.g. BW, SAPI, ABAP_CDS) with an ODP as odp_name — the DataSource ' +
+        'type follows the ODP semantics (facts → transaction data, attributes → master data, texts, ' +
+        'hierarchies). The source object is looked up first: a missing ODP or an unsupported source ' +
+        'system type is refused before anything is created. ' +
         'Local objects only (Development-Class $TMP); no transport handling. ' +
-        'The HANA entity binds via the adapter externalObject attribute, not by name equality — ' +
-        'use bw_list_remote_entities to find a valid hana_entity. ' +
+        'The source object binds via the adapter externalObject attribute, not by name equality — ' +
+        'use bw_list_remote_entities to find it. ' +
         'After creation, activate separately with bw_activate (object_type "rsds", the same ' +
         'source_system, lock_handle "").',
       inputSchema: {
@@ -5768,7 +5817,7 @@ const TOOL_DEFINITIONS = [
           },
           source_system: {
             type: 'string',
-            description: 'Logical source system name (e.g. "LSYS_NAME"). A HANA/SDA/SDI source system.',
+            description: 'Logical source system name (e.g. "LSYS_NAME"). A HANA (local, SDA, SDI) or ODP source system.',
           },
           application_component: {
             type: 'string',
@@ -5778,11 +5827,17 @@ const TOOL_DEFINITIONS = [
             type: 'string',
             description: 'Remote entity technical name (technicalName from bw_list_remote_entities), bound as the ' +
               'adapter externalObject. Defaults to datasource_name as a convenience; set independently when they differ. ' +
-              'Case-sensitive — passed to the source as-is.',
+              'Case-sensitive — passed to the source as-is. HANA source systems only.',
+          },
+          odp_name: {
+            type: 'string',
+            description: 'ODP to base the DataSource on (odp_name from bw_list_remote_entities), with its ' +
+              'semantics suffix, e.g. "OBJECT_NAME$F". A name without suffix is accepted when exactly one ' +
+              'ODP carries it. Defaults to datasource_name. ODP source systems only.',
           },
           description: {
             type: 'string',
-            description: 'DataSource description (default: the hana_entity value).',
+            description: 'DataSource description (default: the ODP description, or the hana_entity value).',
           },
         },
         required: ['datasource_name', 'source_system', 'application_component'],
@@ -9490,7 +9545,8 @@ async function handleToolCall(
         text = await bwDelete(
           client,
           args?.object_type as string,
-          args?.object_name as string
+          args?.object_name as string,
+          args?.source_system as string | undefined,
         );
         break;
 
@@ -10003,6 +10059,16 @@ async function handleToolCall(
         );
         break;
 
+      case 'bw_replicate_datasource':
+        text = await bwReplicateDatasource(client, {
+          datasourceName: args?.datasource_name as string,
+          sourceSystem: args?.source_system as string,
+          checkOnly: args?.check_only as boolean | undefined,
+          activate: args?.activate as boolean | undefined,
+          transport: args?.transport as string | undefined,
+        });
+        break;
+
       case 'bw_create_datasource':
         text = await bwCreateDatasource(
           client,
@@ -10011,6 +10077,7 @@ async function handleToolCall(
           args?.application_component as string,
           args?.hana_entity as string | undefined,
           args?.description as string | undefined,
+          args?.odp_name as string | undefined,
         );
         break;
 

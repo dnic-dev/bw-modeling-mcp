@@ -10,6 +10,7 @@ import {
 } from '../bw-client.js';
 import { resolveLogonUser } from './logon_user.js';
 import { cachedPlatform } from '../platform.js';
+import { bwActivate } from './activation.js';
 
 const BASE = '/sap/bw/modeling/repo/datasourcestructure';
 const BASE_PREFIX = `${BASE}/`;
@@ -491,6 +492,10 @@ export async function bwGetDatasource(
   return summarizeDatasource(data);
 }
 
+function escapeXmlAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 const LSYS_ACCEPT =
   'application/vnd.sap.bw.modeling.lsys-v1_0_0+xml, application/vnd.sap.bw.modeling.lsys-v1_1_0+xml';
 
@@ -662,12 +667,128 @@ function parseClassicValueHelp(body: string): RemoteEntity[] {
   return entities;
 }
 
+interface SourceSystemKind {
+  name: string;
+  xsiType: string;
+  sourceSystemType: string;
+  context: string | null;
+}
+
+async function resolveSourceSystemKind(client: BwClient, sourceSystem: string): Promise<SourceSystemKind> {
+  const ssUpper = sourceSystem.toUpperCase();
+  let info: Record<string, unknown>;
+  try {
+    info = JSON.parse(await bwGetSourceSystem(client, ssUpper));
+  } catch (e) {
+    throw new Error(`Source system ${ssUpper} could not be read: ${(e as Error).message}`);
+  }
+  if (!info['xsi_type']) throw new Error(`Source system ${ssUpper} not found.`);
+  return {
+    name: ssUpper,
+    xsiType: String(info['xsi_type']),
+    sourceSystemType: String(info['source_system_type'] ?? info['xsi_type']),
+    context: (info['context'] as string | null | undefined) ?? null,
+  };
+}
+
+/** Classic positional value help as rows keyed by the column names of its catalog. */
+function parseValueHelpColumns(body: string): Record<string, string>[] {
+  const catalog = body.match(/<valueHelpCatalog>([\s\S]*?)<\/valueHelpCatalog>/)?.[1] ?? '';
+  const columns = [...catalog.matchAll(/<columnname>([^<]*)<\/columnname>/g)].map((m) => m[1].trim());
+  const values = body.match(/<valueHelpValues>([\s\S]*?)<\/valueHelpValues>/)?.[1] ?? '';
+  const rows: Record<string, string>[] = [];
+  for (const rm of values.matchAll(/<row>([\s\S]*?)<\/row>/g)) {
+    const cells = [...rm[1].matchAll(/<value\s*\/>|<value>([\s\S]*?)<\/value>/g)]
+      .map((m) => decodeXmlEntities(m[1] ?? ''));
+    const row: Record<string, string> = {};
+    columns.forEach((c, i) => { row[c] = cells[i] ?? ''; });
+    rows.push(row);
+  }
+  return rows;
+}
+
+interface OdpEntry {
+  odp_name: string;
+  semantics: string | null;
+  display_name: string | null;
+  description: string | null;
+}
+
+const ODP_SEMANTICS_LABEL: Record<string, string> = {
+  E: 'extractor',
+  F: 'facts (transaction data)',
+  P: 'master data attributes',
+  Q: 'time-dependent master data attributes',
+  T: 'texts',
+  H: 'hierarchies',
+};
+
+/** DataSource type the BW Modeling Tools preselect for an ODP of this semantics. */
+const ODP_SEMANTICS_TO_DS_TYPE: Record<string, string> = {
+  F: 'D',
+  E: 'D',
+  P: 'M',
+  Q: 'M',
+  T: 'T',
+  H: 'H',
+};
+
 /**
- * bw_list_remote_entities — read-only discovery of the remote entities (HANA views /
- * virtual tables) exposed by a source system, as offered on the DataSource proposal page.
+ * The ODPs of an ODP source system (its context is fixed by the source system). The server
+ * ignores maxrows, so the result is cut on this side.
+ */
+async function listOdps(client: BwClient, sourceSystem: string, pattern: string): Promise<OdpEntry[]> {
+  const url = `/sap/bw/modeling/is/values/odp` +
+    `?sourcesystem=${encodeURIComponent(sourceSystem)}` +
+    `&pattern=${encodeURIComponent(pattern)}` +
+    `&maxrows=1000`;
+  const { body } = await client.rawGet(url, { Accept: valuehelpAccept() });
+  return parseValueHelpColumns(body)
+    .filter((r) => r['ODPNAME'])
+    .map((r) => ({
+      odp_name: r['ODPNAME'],
+      semantics: r['SEMANTICS'] || null,
+      display_name: r['DISPLAYNAME'] || null,
+      description: r['DESCRIPTION'] || null,
+    }));
+}
+
+/**
+ * Find one ODP by its full name (with the semantics suffix, e.g. "NAME$F") or by its display
+ * name when that is unambiguous. Throws, naming the candidates, when there is no single match.
+ */
+async function resolveOdp(client: BwClient, sourceSystem: string, odpName: string): Promise<OdpEntry> {
+  const wanted = odpName.toUpperCase();
+  const base = wanted.includes('$') ? wanted.slice(0, wanted.indexOf('$')) : wanted;
+  const candidates = await listOdps(client, sourceSystem, `${base}*`);
+  const exact = candidates.find((c) => c.odp_name.toUpperCase() === wanted);
+  if (exact) return exact;
+  if (!wanted.includes('$')) {
+    const byDisplay = candidates.filter((c) => (c.display_name ?? '').toUpperCase() === wanted);
+    if (byDisplay.length === 1) return byDisplay[0];
+    if (byDisplay.length > 1) {
+      throw new Error(
+        `ODP "${odpName}" is ambiguous on source system ${sourceSystem}: ` +
+        byDisplay.map((c) => `${c.odp_name} (${ODP_SEMANTICS_LABEL[c.semantics ?? ''] ?? c.semantics})`).join(', ') +
+        '. Pass odp_name with its suffix. Nothing was created.',
+      );
+    }
+  }
+  const near = candidates.slice(0, 10).map((c) => c.odp_name);
+  throw new Error(
+    `ODP "${odpName}" does not exist on source system ${sourceSystem}. ` +
+    (near.length ? `Similar ODPs: ${near.join(', ')}. ` : '') +
+    'Find the name with bw_find operation "remote_entities". Nothing was created.',
+  );
+}
+
+/**
+ * bw_list_remote_entities — read-only discovery of what a source system offers as a
+ * DataSource basis: the remote entities (HANA views / virtual tables) of a HANA source system,
+ * or the ODPs of an ODP source system, as the DataSource wizard lists them.
  *
- * The returned technical_name is exactly what binds into the adapter externalObject when
- * creating a DataSource via bw_create_datasource.
+ * The returned technical_name (HANA) or odp_name (ODP) is exactly what binds into the adapter
+ * externalObject when creating a DataSource via bw_create_datasource.
  */
 export async function bwListRemoteEntities(
   client: BwClient,
@@ -677,6 +798,34 @@ export async function bwListRemoteEntities(
 ): Promise<string> {
   const ssUpper = sourceSystem.toUpperCase();
   const classic = cachedPlatform()?.platform === 'classic';
+  const kind = await resolveSourceSystemKind(client, ssUpper).catch((e) => {
+    if (classic) return null;
+    throw e;
+  });
+
+  if (kind?.xsiType === 'SourceSystemODP') {
+    const all = await listOdps(client, ssUpper, searchPattern);
+    const odps = all.slice(0, resultSize).map((o) => ({
+      ...o,
+      semantics_text: ODP_SEMANTICS_LABEL[o.semantics ?? ''] ?? null,
+    }));
+    return JSON.stringify({
+      source_system: ssUpper,
+      source_system_type: kind.sourceSystemType,
+      odp_context: kind.context,
+      search_pattern: searchPattern,
+      result_size: all.length,
+      result_complete: all.length <= resultSize,
+      count: odps.length,
+      odps,
+    }, null, 2);
+  }
+  if (kind && kind.xsiType !== 'SourceSystemHANA') {
+    throw new Error(
+      `Source system ${ssUpper} is of type ${kind.sourceSystemType}. Remote entities are listed for ` +
+      'HANA source systems (local schema, SDA, SDI) and ODP source systems only.',
+    );
+  }
 
   // The value help sits at a different address on a classic release, with different
   // parameter names — `rsdsint` is not published there and answers HTTP 404, which made
@@ -736,14 +885,59 @@ export async function bwCreateDatasource(
   applicationComponent: string,
   hanaEntity?: string,
   description?: string,
+  odpName?: string,
 ): Promise<string> {
   const dsUpper = datasourceName.toUpperCase();
   const dsLower = datasourceName.toLowerCase();
   const ssUpper = sourceSystem.toUpperCase();
   const apco = applicationComponent.toUpperCase();
-  // externalObject must match the remote entity's technicalName exactly — do NOT transform case.
-  const externalObject = hanaEntity ?? datasourceName;
-  const desc = description ?? externalObject;
+
+  // Everything that can reject the call runs before the lock, so a refused call leaves no
+  // empty inactive DataSource behind.
+  const kind = await resolveSourceSystemKind(client, ssUpper);
+  let externalObject: string;
+  let dsType = 'D';
+  let adapterXml: string;
+  let bindingLine: string;
+  let defaultDesc: string;
+  if (kind.xsiType === 'SourceSystemODP') {
+    if (hanaEntity && !odpName) {
+      throw new Error(
+        `Source system ${ssUpper} is an ODP source system (${kind.sourceSystemType}): pass odp_name, not hana_entity. ` +
+        'Nothing was created.',
+      );
+    }
+    const odp = await resolveOdp(client, ssUpper, odpName ?? datasourceName);
+    externalObject = odp.odp_name;
+    dsType = ODP_SEMANTICS_TO_DS_TYPE[odp.semantics ?? ''] ?? 'D';
+    defaultDesc = odp.description || odp.display_name || odp.odp_name;
+    adapterXml =
+      `<adapter xsi:type="dataSource:ExtractorODP" category="E" currentlyUsed="true"\n` +
+      `           name="ODP" externalObject="${escapeXmlAttr(externalObject)}"/>`;
+    bindingLine =
+      `ODP bound (adapter externalObject): ${externalObject} — context ${kind.context ?? '?'}, ` +
+      `semantics ${odp.semantics ?? '?'} (${ODP_SEMANTICS_LABEL[odp.semantics ?? ''] ?? 'unknown'})`;
+  } else if (kind.xsiType === 'SourceSystemHANA') {
+    if (odpName) {
+      throw new Error(
+        `Source system ${ssUpper} is a HANA source system (${kind.sourceSystemType}): pass hana_entity, not odp_name. ` +
+        'Nothing was created.',
+      );
+    }
+    // externalObject must match the remote entity's technicalName exactly — do NOT transform case.
+    externalObject = hanaEntity ?? datasourceName;
+    defaultDesc = externalObject;
+    adapterXml =
+      `<adapter xsi:type="dataSource:ExtractorHANA" category="E" currentlyUsed="true"\n` +
+      `           name="HANA" externalObject="${escapeXmlAttr(externalObject)}" pathSuffix=""/>`;
+    bindingLine = `HANA entity bound (adapter externalObject): ${externalObject}`;
+  } else {
+    throw new Error(
+      `Source system ${ssUpper} is of type ${kind.sourceSystemType}. DataSources are created here on HANA ` +
+      'source systems (local schema, SDA, SDI) and ODP source systems only. Nothing was created.',
+    );
+  }
+  const desc = description ?? defaultDesc;
 
   const language = process.env.BW_LANGUAGE ?? 'DE';
   const masterSystem = await resolveMasterSystem(client);
@@ -777,10 +971,9 @@ export async function bwCreateDatasource(
   applicationComponent="${apco}"
   name="${dsUpper}"
   sourceSystemName="${ssUpper}"
-  type="D">
-  <description label="${desc}" textType="3"/>
-  <adapter xsi:type="dataSource:ExtractorHANA" category="E" currentlyUsed="true"
-           name="HANA" externalObject="${externalObject}" pathSuffix=""/>
+  type="${dsType}">
+  <description label="${escapeXmlAttr(desc)}" textType="3"/>
+  ${adapterXml}
   <tlogoProperties adtcore:language="${language}" adtcore:name="${dsUpper}"
                    adtcore:type="RSDS" adtcore:masterLanguage="${language}"
                    adtcore:masterSystem="${masterSystem}" adtcore:responsible="${responsible}">
@@ -806,12 +999,19 @@ export async function bwCreateDatasource(
 
   // Read back the derived structure so the caller sees what the proposal produced.
   const structure = await bwGetDatasource(client, dsLower, ssUpper, 'text');
+  const rawBack = await bwGetDatasource(client, dsLower, ssUpper, 'raw').catch(() => null);
+  const fieldCount = rawBack === null ? -1 : (rawBack.match(/<field\b/g) ?? []).length;
+  const emptyWarning = fieldCount === 0
+    ? `WARNING: the server proposed no fields for ${externalObject}; activation will fail. ` +
+      `Check the source object, then remove the DataSource with bw_delete (object_type "rsds").`
+    : '';
 
   const header = [
     `DataSource created (inactive): ${dsUpper} / ${ssUpper}`,
     `Package: $TMP (local)`,
     `Application Component: ${apco}`,
-    `HANA entity bound (adapter externalObject): ${externalObject}`,
+    bindingLine,
+    ...(emptyWarning ? ['', emptyWarning] : []),
     '',
     `Next step: activate with bw_activate — object_type "rsds", object_name "${dsUpper}", ` +
       `source_system "${ssUpper}", lock_handle "".`,
@@ -1177,4 +1377,226 @@ export async function bwSetDatasourceFields(
       // ignore unlock failure
     }
   }
+}
+
+// ── bwReplicateDatasource ────────────────────────────────────────────────────
+
+export interface ReplicateDatasourceArgs {
+  datasourceName: string;
+  sourceSystem: string;
+  checkOnly?: boolean;
+  activate?: boolean;
+  transport?: string;
+}
+
+interface DsFieldInfo {
+  segment: string;
+  name: string;
+  type: string;
+  length: string;
+  precision: string;
+  scale: string;
+  key: boolean;
+  transfer: boolean;
+  transferNotAllowed: boolean;
+  description: string;
+}
+
+/** Fields of every segment of a DataSource document, in document order. */
+export function parseDsFields(xml: string): DsFieldInfo[] {
+  const out: DsFieldInfo[] = [];
+  for (const sm of xml.matchAll(/<segment\b([^>]*)>([\s\S]*?)<\/segment>/g)) {
+    const segId = sm[1].match(/\bID="([^"]*)"/)?.[1] ?? '';
+    const segBody = sm[2];
+    const keys = new Set([...segBody.matchAll(/<keyField>[^<]*\/([^/<]+)<\/keyField>/g)].map((m) => m[1]));
+    for (const fm of segBody.matchAll(/<field name="([^"]*)"[^>]*>([\s\S]*?)<\/field>/g)) {
+      const body = fm[2];
+      const it = body.match(/<inlineType\b([^>]*)\/?>/)?.[1] ?? '';
+      const fp = body.match(/<fieldProperties\b([^>]*)\/?>/)?.[1] ?? '';
+      const attr = (s: string, n: string) => s.match(new RegExp(`\\b${n}="([^"]*)"`))?.[1] ?? '';
+      out.push({
+        segment: segId,
+        name: fm[1],
+        type: attr(it, 'name'),
+        length: attr(it, 'length'),
+        precision: attr(it, 'precision'),
+        scale: attr(it, 'scale'),
+        key: keys.has(fm[1]),
+        transfer: attr(fp, 'transfer') === 'true',
+        transferNotAllowed: attr(fp, 'transferNotAllowed') === 'true',
+        description: decodeXmlEntities(body.match(/<description\b[^>]*\blabel="([^"]*)"/)?.[1] ?? ''),
+      });
+    }
+  }
+  return out;
+}
+
+function typeText(f: DsFieldInfo): string {
+  const size = [f.length, f.precision].filter((v) => v && v !== '0').join('/');
+  return `${f.type}${size ? `(${size}${f.scale && f.scale !== '0' ? `,${f.scale}` : ''})` : ''}`;
+}
+
+/**
+ * Bring the proposal of the server into the shape the DataSource keeps: the structure, types
+ * and keys come from the source object, the transfer flag of a field that existed stays as it
+ * was, and a field the source added is transferred, as a field added in the editor is.
+ */
+export function mergeDatasourceProposal(current: string, proposal: string): string {
+  const before = new Map(parseDsFields(current).map((f) => [`${f.segment}/${f.name}`, f]));
+  let merged = proposal.replace(/<segment\b([^>]*)>([\s\S]*?)<\/segment>/g, (segXml, segAttrs: string, segBody: string) => {
+    const segId = segAttrs.match(/\bID="([^"]*)"/)?.[1] ?? '';
+    const body = segBody.replace(/<field name="([^"]*)"([^>]*)>([\s\S]*?)<\/field>/g, (fieldXml, name: string, fAttrs: string, fBody: string) => {
+      const old = before.get(`${segId}/${name}`);
+      const notAllowed = /<fieldProperties\b[^>]*\btransferNotAllowed="true"/.test(fBody);
+      const transfer = notAllowed ? false : old ? old.transfer : true;
+      const newBody = fBody.replace(/(<fieldProperties\b[^>]*\btransfer=")[^"]*(")/, `$1${transfer}$2`);
+      return `<field name="${name}"${fAttrs}>${newBody}</field>`;
+    });
+    return segXml.replace(segBody, () => body);
+  });
+  // A language field chosen on the DataSource stays when the source still has that field.
+  const curLang = current.match(/<segment\b[^>]*\blanguageField="([^"]*)"/)?.[1];
+  if (curLang) {
+    const langName = curLang.split('/').pop() ?? '';
+    if (langName && new RegExp(`<field name="${escapeRegExp(langName)}"`).test(merged)) {
+      merged = merged.replace(/(<segment\b[^>]*\blanguageField=")[^"]*(")/, `$1${curLang}$2`);
+    }
+  }
+  return merged;
+}
+
+export interface DatasourceFieldDiff {
+  added: Array<{ segment: string; name: string; type: string; key: boolean; description: string }>;
+  removed: Array<{ segment: string; name: string; type: string }>;
+  changed: Array<{ segment: string; name: string; changes: string[] }>;
+}
+
+export function diffDatasourceFields(current: string, proposal: string): DatasourceFieldDiff {
+  const cur = parseDsFields(current);
+  const prop = parseDsFields(proposal);
+  const curMap = new Map(cur.map((f) => [`${f.segment}/${f.name}`, f]));
+  const propMap = new Map(prop.map((f) => [`${f.segment}/${f.name}`, f]));
+  const diff: DatasourceFieldDiff = { added: [], removed: [], changed: [] };
+  for (const f of prop) {
+    const o = curMap.get(`${f.segment}/${f.name}`);
+    if (!o) {
+      diff.added.push({ segment: f.segment, name: f.name, type: typeText(f), key: f.key, description: f.description });
+      continue;
+    }
+    const changes: string[] = [];
+    if (typeText(o) !== typeText(f)) changes.push(`type ${typeText(o)} → ${typeText(f)}`);
+    if (o.key !== f.key) changes.push(f.key ? 'now a key field' : 'no longer a key field');
+    if (o.description !== f.description && f.description) changes.push(`description "${o.description}" → "${f.description}"`);
+    if (changes.length) diff.changed.push({ segment: f.segment, name: f.name, changes });
+  }
+  for (const o of cur) {
+    if (!propMap.has(`${o.segment}/${o.name}`)) diff.removed.push({ segment: o.segment, name: o.name, type: typeText(o) });
+  }
+  return diff;
+}
+
+/**
+ * bw_replicate_datasource — compare an existing DataSource with its source object (the ODP
+ * or the remote entity) and take over what changed there: new fields, removed fields, types,
+ * keys and the delta properties. The proposal comes from the server, as for "Update
+ * DataSource" in the modeling tools (POST of the current DataSource to the proposal resource
+ * with action=merge); the merge keeps the transfer flags of fields that existed.
+ */
+export async function bwReplicateDatasource(client: BwClient, args: ReplicateDatasourceArgs): Promise<string> {
+  const dsUpper = args.datasourceName.toUpperCase();
+  const dsLower = args.datasourceName.toLowerCase();
+  const ssUpper = args.sourceSystem.toUpperCase();
+  const mUrl = `/sap/bw/modeling/rsds/${bwSegUpper(dsUpper)}/${ssUpper}/m`;
+
+  const { body: current } = await client.rawGet(mUrl, { Accept: RSDS_ACCEPT });
+  const adapterType = current.match(/<adapter\b[^>]*\bcurrentlyUsed="true"[^>]*\bxsi:type="(?:rsds|dataSource):([^"]+)"/)?.[1]
+    ?? current.match(/<adapter\b[^>]*\bxsi:type="(?:rsds|dataSource):([^"]+)"[^>]*\bcurrentlyUsed="true"/)?.[1]
+    ?? '';
+  if (!['ExtractorODP', 'ExtractorHANA'].includes(adapterType)) {
+    throw new Error(
+      `DataSource ${dsUpper} (${ssUpper}) uses the adapter ${adapterType || 'unknown'}. Replicating from the source ` +
+      'is supported for ODP and HANA DataSources. Nothing was changed.',
+    );
+  }
+  const externalObject = current.match(/<adapter\b[^>]*\bexternalObject="([^"]*)"/)?.[1] ?? '';
+
+  const csrf = await client.getCsrfToken();
+  const { body: proposal } = await client.rawPost(
+    `/sap/bw/modeling/rsdsint/proposal/${bwSeg(dsLower)}/${encodeURIComponent(ssUpper)}?action=merge`,
+    current,
+    { 'Content-Type': MEDIA_TYPES['rsds'], Accept: MEDIA_TYPES['rsds'], 'x-csrf-token': csrf },
+  );
+  if (!/<field\b/.test(proposal)) {
+    throw new Error(
+      `The source proposed no fields for ${dsUpper} (${ssUpper}, source object ${externalObject}). ` +
+      'Check that the source object still exists. Nothing was changed.',
+    );
+  }
+
+  const diff = diffDatasourceFields(current, proposal);
+  const deltaBefore = current.match(/<deltaProperties\b[^>]*\bdelta="([^"]*)"/)?.[1] ?? '';
+  const deltaAfter = proposal.match(/<deltaProperties\b[^>]*\bdelta="([^"]*)"/)?.[1] ?? '';
+  const headerChanges: string[] = [];
+  if (deltaBefore !== deltaAfter) headerChanges.push(`delta process ${deltaBefore || '(none)'} → ${deltaAfter || '(none)'}`);
+
+  const upToDate = !diff.added.length && !diff.removed.length && !diff.changed.length && !headerChanges.length;
+  const result: Record<string, unknown> = {
+    datasource: dsUpper,
+    source_system: ssUpper,
+    source_object: externalObject,
+    up_to_date: upToDate,
+    fields_added: diff.added,
+    fields_removed: diff.removed,
+    fields_changed: diff.changed,
+  };
+  if (headerChanges.length) result['datasource_changes'] = headerChanges;
+  if (upToDate) {
+    result['message'] = 'The DataSource matches its source object. Nothing was changed.';
+    return JSON.stringify(result, null, 2);
+  }
+  if (args.checkOnly) {
+    result['message'] = 'Check only: nothing was changed. Run again without check_only to take the changes over.';
+    return JSON.stringify(result, null, 2);
+  }
+
+  const merged = mergeDatasourceProposal(current, proposal);
+  const lockUrl = `/sap/bw/modeling/rsds/${bwSeg(dsLower)}/${ssUpper}?action=lock`;
+  const unlockUrl = `/sap/bw/modeling/rsds/${bwSeg(dsLower)}/${ssUpper}?action=unlock`;
+  const lockRes = await client.rawPost(lockUrl, '', { Accept: RSDS_ACCEPT, 'x-csrf-token': csrf, ...lockSessionHeader() });
+  const lockHandle = lockRes.body.match(/<LOCK_HANDLE>([^<]+)<\/LOCK_HANDLE>/)?.[1] ?? '';
+  if (!lockHandle) throw new Error(`No <LOCK_HANDLE> in lock response:\n${lockRes.body}`);
+  const timestamp = (lockRes.headers['timestamp'] as string | undefined) ?? '';
+  try {
+    const query = args.transport
+      ? `?corrNr=${encodeURIComponent(args.transport)}&lockHandle=${encodeURIComponent(lockHandle)}`
+      : `?lockHandle=${encodeURIComponent(lockHandle)}`;
+    const headers: Record<string, string> = {
+      'Content-Type': `application/xml, ${MEDIA_TYPES['rsds']}`,
+      Accept: MEDIA_TYPES['rsds'],
+      'x-csrf-token': csrf,
+    };
+    if (timestamp) headers['timestamp'] = timestamp;
+    if (args.transport) headers['Transport-Lock-Holder'] = args.transport;
+    const putRes = await client.rawPut(`${mUrl}${query}`, merged, headers);
+    if (putRes.body.includes('messageType="Error"')) {
+      const title = putRes.body.match(/<atom:title>([^<]*)<\/atom:title>/)?.[1] ?? putRes.body.slice(0, 500);
+      throw new Error(`The server refused the replicated DataSource: ${title}`);
+    }
+  } finally {
+    await client.rawPost(unlockUrl, '', { Accept: RSDS_ACCEPT, 'x-csrf-token': csrf }).catch(() => undefined);
+  }
+
+  if (args.activate === false) {
+    result['message'] = 'Saved (inactive). Activate with bw_activate (object_type "rsds", the same source_system).';
+  } else {
+    const act = JSON.parse(await bwActivate(client, 'rsds', dsUpper, '', args.transport, ssUpper)) as Record<string, unknown>;
+    result['activated'] = act['success'] === true;
+    result['activation_messages'] = act['messages'] ?? act['message'];
+  }
+  if (diff.added.length) {
+    result['next_step'] =
+      'Transformations reading this DataSource do not map the new fields yet: add a rule per field with ' +
+      'bw_write_transformation operation "update_rule".';
+  }
+  return JSON.stringify(result, null, 2);
 }

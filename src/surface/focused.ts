@@ -262,9 +262,10 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
   {
     name: 'bw_write_datasource',
     discriminator: 'operation',
-    purpose: 'Create a DataSource, set its fields, change its delta process.',
+    purpose: 'Create a DataSource, replicate it from its source, set its fields, change its delta process.',
     members: [
       op('create', 'bw_create_datasource'),
+      op('replicate', 'bw_replicate_datasource'),
       op('set_fields', 'bw_set_datasource_fields'),
       op('change_delta', 'bw_change_datasource_delta'),
     ],

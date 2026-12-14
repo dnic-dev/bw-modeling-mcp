@@ -193,9 +193,12 @@ async function deleteOnActivePath(client: BwClient, type: 'plsq' | 'filter', obj
 export async function bwDelete(
   client: BwClient,
   objectType: string,
-  objectName: string
+  objectName: string,
+  sourceSystem?: string,
 ): Promise<string> {
   const typeLower = objectType.toLowerCase();
+
+  if (typeLower === 'rsds') return bwDeleteDatasource(client, objectName, sourceSystem);
 
   if (typeLower === 'variable') return bwDeleteVariable(client, objectName);
 
@@ -246,4 +249,27 @@ export async function bwDelete(
     object_name: objectName.toUpperCase(),
     messages,
   });
+}
+
+/**
+ * A DataSource is addressed by name and source system (`/rsds/{name}/{lsys}`), which the
+ * generic one-segment path cannot express.
+ */
+async function bwDeleteDatasource(client: BwClient, objectName: string, sourceSystem?: string): Promise<string> {
+  if (!sourceSystem) {
+    throw new Error('Deleting a DataSource (object_type "rsds") needs source_system.');
+  }
+  const ss = sourceSystem.toUpperCase();
+  const base = `/sap/bw/modeling/rsds/${bwSeg(objectName)}/${encodeURIComponent(ss)}`;
+  const media = MEDIA_TYPES['rsds'];
+  const csrf = await client.getCsrfToken();
+  const lock = await client.rawPost(`${base}/m?action=lock`, '', { Accept: media, 'x-csrf-token': csrf });
+  const handle = lock.body.match(/<LOCK_HANDLE>([^<]+)<\/LOCK_HANDLE>/)?.[1];
+  if (!handle) throw new Error(`No <LOCK_HANDLE> in the lock response for DataSource ${objectName.toUpperCase()} (${ss}).`);
+  try {
+    await client.rawDelete(`${base}/m?lockHandle=${encodeURIComponent(handle)}`, { Accept: media, 'Content-Type': media });
+  } finally {
+    await client.rawPost(`${base}?action=unlock`, '', { Accept: media, 'x-csrf-token': csrf }).catch(() => undefined);
+  }
+  return `DataSource ${objectName.toUpperCase()} (${ss}) deleted.`;
 }

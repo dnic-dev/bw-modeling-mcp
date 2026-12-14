@@ -65,6 +65,7 @@ export const CLASSIC_WRITE_STATUS: Record<string, ClassicWriteStatus> = {
 
   bw_set_datasource_fields: { verdict: 'verified' },
   bw_change_datasource_delta: { verdict: 'verified' },
+  bw_replicate_datasource: { verdict: 'untested', note: 'no ODP or HANA DataSource on the verification system yet' },
 
   bw_activate: { verdict: 'verified', note: 'adso, trcs, hcpr, alvl, iobj' },
   bw_delete: { verdict: 'verified', note: 'area, adso, trcs, hcpr, alvl, iobj and the reusable query components' },
