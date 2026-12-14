@@ -7,11 +7,16 @@ import {
   bwEscapeName,
   bwUnescapeName,
 } from '../bw-client.js';
-import { enterScope, leaveScope } from './composite_provider_nodes.js';
+import { enterScope, leaveScope, nodeOfInput } from './composite_provider_nodes.js';
 import {
   NameUsage,
   NewElementDefaults,
+  SourceFieldMeta,
+  buildTargetElementXml,
   compositeInlineType,
+  extractProviderNameFromInput,
+  fetchCompositeSourceFields,
+  parseHanaViewName,
   directlyUsedNames,
   ensureGroupDeclared,
   groupRef,
@@ -31,6 +36,7 @@ interface CompositeInput {
   /** Full `<input ...>...</input>` block as it appears in the model. */
   block: string;
   alias: string;
+  /** Upper case for a BW provider; "<package>::<view>" in its own case for a SAP HANA view. */
   providerName: string;
 }
 
@@ -62,17 +68,24 @@ function splitAtFirstInput(xml: string): { head: string; tail: string } {
   return { head: xml.slice(0, idx), tail: xml.slice(idx) };
 }
 
-function parseInputs(xml: string): CompositeInput[] {
+/**
+ * The provider inputs of the view node. An input that reads from a view node below is not a
+ * provider and is left out. The provider comes from `<entity>`: the `name` attribute is cut
+ * to 30 characters, which loses the end of a long SAP HANA view name.
+ */
+export function parseInputs(xml: string): CompositeInput[] {
   const inputs: CompositeInput[] = [];
   const re = /<input\b[\s\S]*?<\/input>/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml)) !== null) {
     const block = m[0];
+    if (nodeOfInput(block)) continue;
     const openTag = block.match(/<input\b[^>]*>/)?.[0] ?? '';
-    const entity = block.match(/<entity>([^<]*)<\/entity>/)?.[1] ?? '';
-    const providerName = bwUnescapeName(
-      attr(openTag, 'name') || (entity.split('/').pop()?.replace(/\.composite#\/\/$/, '') ?? ''));
-    inputs.push({ block, alias: attr(openTag, 'alias'), providerName: providerName.toUpperCase() });
+    const fromEntity = extractProviderNameFromInput(block);
+    const providerName = fromEntity && parseHanaViewName(fromEntity)
+      ? fromEntity
+      : (fromEntity ?? bwUnescapeName(attr(openTag, 'name'))).toUpperCase();
+    inputs.push({ block, alias: attr(openTag, 'alias'), providerName });
   }
   return inputs;
 }
@@ -157,13 +170,13 @@ function buildCompositeElement(
   );
 }
 
-function buildMapping(fieldName: string): string {
-  return `<mapping xsi:type="Type:ElementMapping" targetName="${fieldName}" sourceName="${fieldName}"/>`;
+function buildMapping(fieldName: string, sourceName = fieldName): string {
+  return `<mapping xsi:type="Type:ElementMapping" targetName="${fieldName}" sourceName="${sourceName}"/>`;
 }
 
 /** Append a mapping as the last child of one specific `<input>` block. */
-function appendMapping(xml: string, input: CompositeInput, fieldName: string): string {
-  const updatedBlock = input.block.replace(/<\/input>$/, `${buildMapping(fieldName)}</input>`);
+function appendMapping(xml: string, input: CompositeInput, fieldName: string, sourceName?: string): string {
+  const updatedBlock = input.block.replace(/<\/input>$/, () => `${buildMapping(fieldName, sourceName)}</input>`);
   const result = replaceOnce(xml, input.block, updatedBlock);
   input.block = updatedBlock;
   return result;
@@ -257,7 +270,7 @@ export async function bwUpdateCompositeProvider(
     const candidates = providerFilter.length
       ? inputs.filter(
           (input) =>
-            providerFilter.includes(input.providerName) ||
+            providerFilter.includes(input.providerName.toUpperCase()) ||
             providerFilter.includes(input.alias.toUpperCase())
         )
       : inputs;
@@ -275,6 +288,16 @@ export async function bwUpdateCompositeProvider(
     // the shared client could otherwise be served from a stale session buffer.
     const providerReader = createClientFromEnv();
     const providerViews = new Map<string, string>();
+    // A SAP HANA view is not an InfoProvider: its fields come from the SAP HANA repository.
+    const hanaFields = new Map<string, SourceFieldMeta[]>();
+    const readHanaView = async (name: string): Promise<SourceFieldMeta[]> => {
+      const cached = hanaFields.get(name);
+      if (cached !== undefined) return cached;
+      const fields = (await fetchCompositeSourceFields(name)).fields;
+      hanaFields.set(name, fields);
+      return fields;
+    };
+    const nodeName = xml.match(/<viewNode\b[^>]*\bname="([^"]*)"/)?.[1] ?? '';
     const readProvider = async (name: string): Promise<string> => {
       const cached = providerViews.get(name);
       if (cached !== undefined) return cached;
@@ -299,7 +322,13 @@ export async function bwUpdateCompositeProvider(
       }
 
       const hits: Array<{ input: CompositeInput; element: string }> = [];
+      const viewHits: Array<{ input: CompositeInput; field: SourceFieldMeta }> = [];
       for (const input of candidates) {
+        if (parseHanaViewName(input.providerName)) {
+          const viewField = (await readHanaView(input.providerName)).find((f) => f.sourceName.toUpperCase() === field);
+          if (viewField) viewHits.push({ input, field: viewField });
+          continue;
+        }
         const providerElement = findElement(await readProvider(input.providerName), field);
         if (providerElement) hits.push({ input, element: providerElement });
       }
@@ -317,7 +346,7 @@ export async function bwUpdateCompositeProvider(
         continue;
       }
 
-      if (hits.length === 0) {
+      if (hits.length === 0 && viewHits.length === 0) {
         skipped.push({
           field,
           reason: `not found in part provider(s) ${candidates.map((i) => i.providerName).join(', ')}`,
@@ -325,22 +354,28 @@ export async function bwUpdateCompositeProvider(
         continue;
       }
 
-      const nameUsage = resolveNameUsage(defaults.nameUsage, field, field);
+      const nameUsage = resolveNameUsage(defaults.nameUsage, field, hits.length ? field : undefined);
       if (nameUsage === 'direct' && directlyUsedNames(xml).has(field)) {
         skipped.push({ field, reason: `InfoObject ${field} is already used directly by another element` });
         continue;
       }
-      const group = resolveGroup(xml, defaults.dimension, isKeyFigureElement(hits[0].element), cpUpper);
-      const elementXml = buildCompositeElement(hits[0].element, field, nameUsage, group);
+      const isKeyFigure = hits.length ? isKeyFigureElement(hits[0].element) : viewHits[0].field.isKeyFigure;
+      const group = resolveGroup(xml, defaults.dimension, isKeyFigure, cpUpper);
+      // A field of a BW provider is an InfoObject; a field of a SAP HANA view is not, unless
+      // a BW provider of the same CompositeProvider brings it as one.
+      const elementXml = hits.length
+        ? buildCompositeElement(hits[0].element, field, nameUsage, group)
+        : buildTargetElementXml(viewHits[0].field, field, nodeName, () => undefined, { nameUsage, group });
       const idx = xml.indexOf('<input');
       xml = idx === -1 ? xml.replace('</viewNode>', () => `${elementXml}</viewNode>`)
                        : xml.slice(0, idx) + elementXml + xml.slice(idx);
       xml = ensureGroupDeclared(xml, group);
 
       for (const hit of hits) xml = appendMapping(xml, hit.input, field);
+      for (const hit of viewHits) xml = appendMapping(xml, hit.input, field, hit.field.sourceName);
 
       processed.push(field);
-      mapped.push({ field, part_providers: hits.map((h) => h.input.providerName) });
+      mapped.push({ field, part_providers: [...hits, ...viewHits].map((h) => h.input.providerName) });
     }
   }
 

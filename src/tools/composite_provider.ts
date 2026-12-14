@@ -977,7 +977,7 @@ function targetInfoObject(field: SourceFieldMeta, override?: string): string | u
   return field.infoObjectName ?? override ?? AUTO_IOBJ_FOR_TYPE[field.dataType];
 }
 
-function buildTargetElementXml(
+export function buildTargetElementXml(
   field: SourceFieldMeta,
   targetName: string,
   nodeName: string,

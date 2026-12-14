@@ -5292,7 +5292,7 @@ const TOOL_DEFINITIONS = [
           source_providers: {
             type: 'string',
             description:
-              'add_field only. Comma-separated part provider names or aliases (e.g. "PROVIDER_NAME" or "U1.ADSO.1") to restrict which inputs get a mapping. ' +
+              'add_field only. Comma-separated part provider names or aliases (e.g. "PROVIDER_NAME", "<package>::<view>" for a SAP HANA view, or "U1.ADSO.1") to restrict which inputs get a mapping. ' +
               'Omit to map the field in every part provider that contains it.',
           },
           provider_name: {
