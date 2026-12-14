@@ -189,7 +189,7 @@ function renderTree(rows: HierarchyNodeRow[], characteristic: string): string[] 
   const lines: string[] = [];
   const walk = (nodes: HierarchyNodeRow[], depth: number) => {
     for (const n of nodes) {
-      const kind = n.IOBJNM === TEXT_NODE ? 'text node' : n.IOBJNM === characteristic ? 'value' : n.IOBJNM;
+      const kind = n.IOBJNM === TEXT_NODE ? `text node ${TEXT_NODE}` : n.IOBJNM === characteristic ? 'value' : n.IOBJNM;
       const text = n.NODEDESCRIPTION ? `  ${n.NODEDESCRIPTION}` : '';
       const link = n.LINK ? '  (link)' : '';
       // A name with a blank at either end is quoted, since the blank is part of the value.

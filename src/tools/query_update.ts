@@ -2014,6 +2014,10 @@ export interface KeyFigureRestriction {
   hierarchy?: string;
   /** Hierarchy node variable restricting the characteristic (requires hierarchy). */
   node_variable?: string;
+  /** Hierarchy version the nodes are read in; blank (the default) is the version the query runs with. */
+  hierarchy_version?: string;
+  /** Key date the hierarchy is read on (YYYYMMDD or YYYY-MM-DD); blank (the default) is the key date of the query. */
+  hierarchy_date?: string;
   /** Constant selection on this characteristic only: the restriction ignores the filter and drill-down on it. */
   constant_selection?: boolean;
 }
@@ -2216,6 +2220,10 @@ export interface KeyFigureOperation {
   to_hierarchy?: string;
   /** Node renames applied while switching, old node name to new node name (switch_hierarchy). */
   node_map?: Record<string, string>;
+  /** Hierarchy version of the switched restrictions (switch_hierarchy); omitted keeps the one they have. */
+  hierarchy_version?: string;
+  /** Key date of the switched restrictions (switch_hierarchy); omitted keeps the one they have. */
+  hierarchy_date?: string;
   /** Basic key figure InfoObject name (add_key_figure). */
   infoobject?: string;
   /** Reusable CKF/RKF technical name (add_ckf / add_rkf; also a matcher for remove_member / set_member_properties). */
@@ -2273,13 +2281,44 @@ const TEXT_NODE_TO_VALUE = `<Qry:toValue internalValue="${TEXT_NODE}">
         <Qry:value>${TEXT_NODE}</Qry:value>
       </Qry:toValue>`;
 
+/** Version and key date a hierarchy restriction reads its hierarchy in. */
+export interface HierarchyRef {
+  version?: string;
+  /** YYYYMMDD. */
+  date?: string;
+}
+
+/** A key date as the query stores it (YYYYMMDD); undefined when none is given. */
+export function normalizeHierarchyDate(date: string | undefined, what = 'hierarchy_date'): string | undefined {
+  if (date === undefined || date === '') return undefined;
+  const compact = date.trim().replace(/-/g, '');
+  const m = compact.match(/^(\d{4})(\d{2})(\d{2})$/);
+  const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : undefined;
+  if (!m || !d || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) {
+    throw new Error(`${what} '${date}' is not a date; expected YYYYMMDD or YYYY-MM-DD.`);
+  }
+  return compact;
+}
+
+/** The version and key date attributes of a node token; blank where none is given. */
+function hierarchyRefAttrs(ref: HierarchyRef = {}): { date: string; version: string } {
+  return {
+    date: ref.date
+      ? `hierarchyDateTo="${ref.date}" hierarchyDateToFlag="Value"`
+      : 'hierarchyDateTo="00000000" hierarchyDateToFlag="Blank"',
+    version: ref.version
+      ? `hierarchyVersion="${escapeXml(ref.version)}" hierarchyVersionFlag="Value"`
+      : 'hierarchyVersion="" hierarchyVersionFlag="Blank"',
+  };
+}
+
 /**
- * Build a token restricting a structure member to a hierarchy node. Version and key
- * date stay blank: the hierarchy is read in the version and on the date the query
- * runs with. A text node names 0HIER_NODE in toValue; a value node (a characteristic
+ * Build a token restricting a structure member to a hierarchy node. Without version
+ * and key date the hierarchy is read in the version and on the date the query runs
+ * with. A text node names 0HIER_NODE in toValue; a value node (a characteristic
  * value in the tree) has no toValue and carries the value's internal key.
  */
-export function buildNodeToken(v: FilterValue, hierarchy: string): string {
+export function buildNodeToken(v: FilterValue, hierarchy: string, ref: HierarchyRef = {}): string {
   const node = v.value ?? '';
   if (v.high !== undefined && v.high !== '') {
     throw new Error(`Hierarchy node '${v.value}' cannot carry a high value: a node restriction is never an interval.`);
@@ -2289,7 +2328,8 @@ export function buildNodeToken(v: FilterValue, hierarchy: string): string {
   }
   const fromDescAttr = v.description !== undefined ? ` fromValueDesc="${escapeXml(v.description)}"` : '';
   const toValue = v.value_node ? '' : `\n      ${TEXT_NODE_TO_VALUE}`;
-  return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes"${fromDescAttr} hierarchyDateTo="00000000" hierarchyDateToFlag="Blank" hierarchyName="${escapeXml(hierarchy)}" hierarchyNameFlag="Value" hierarchyVersion="" hierarchyVersionFlag="Blank" operator="Equal">
+  const attrs = hierarchyRefAttrs(ref);
+  return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes"${fromDescAttr} ${attrs.date} hierarchyName="${escapeXml(hierarchy)}" hierarchyNameFlag="Value" ${attrs.version} operator="Equal">
       <Qry:fromValue internalValue="${escapeXml(v.internal_value ?? node)}">
         <Qry:type>Value</Qry:type>
         <Qry:value>${escapeXml(node)}</Qry:value>
@@ -2298,8 +2338,14 @@ export function buildNodeToken(v: FilterValue, hierarchy: string): string {
 }
 
 /** Build a token restricting a structure member by a hierarchy node variable. */
-export function buildNodeVariableToken(componentId: string, hierarchy: string): string {
+export function buildNodeVariableToken(componentId: string, hierarchy: string, ref: HierarchyRef = {}): string {
   const h = escapeXml(hierarchy);
+  const version = ref.version
+    ? `<Qry:type>Value</Qry:type>\n          <Qry:value>${escapeXml(ref.version)}</Qry:value>`
+    : '<Qry:type>Blank</Qry:type>';
+  const dateTo = ref.date
+    ? `<Qry:type>Value</Qry:type>\n          <Qry:value>${ref.date}</Qry:value>`
+    : '<Qry:type>Blank</Qry:type>\n          <Qry:value>00000000</Qry:value>';
   return `<Qry:tokens xsi:type="Qry:SelectionVariable" usageType="asFilter" selectionType="nodes" hierarchyName="${h}" variable="${componentId}">
       <Qry:hierarchyReference>
         <Qry:name>
@@ -2307,11 +2353,10 @@ export function buildNodeVariableToken(componentId: string, hierarchy: string): 
           <Qry:value>${h}</Qry:value>
         </Qry:name>
         <Qry:version>
-          <Qry:type>Blank</Qry:type>
+          ${version}
         </Qry:version>
         <Qry:dateTo>
-          <Qry:type>Blank</Qry:type>
-          <Qry:value>00000000</Qry:value>
+          ${dateTo}
         </Qry:dateTo>
         <Qry:expandToLevel/>
         <Qry:positionOfChildNodes/>
@@ -2333,6 +2378,10 @@ function checkRestriction(r: KeyFigureRestriction, allowEmpty: boolean): boolean
   if (r.node_variable && !r.hierarchy) {
     throw new Error(`Restriction on '${r.infoobject}': node_variable requires the hierarchy it selects nodes of.`);
   }
+  if ((r.hierarchy_version || r.hierarchy_date) && !r.hierarchy) {
+    throw new Error(`Restriction on '${r.infoobject}': hierarchy_version and hierarchy_date require a hierarchy.`);
+  }
+  r.hierarchy_date = normalizeHierarchyDate(r.hierarchy_date, `Restriction on '${r.infoobject}': hierarchy_date`);
   if (!hasValues && !hasVariables && !r.node_variable) {
     if (allowEmpty) return true;
     throw new Error(`Restriction on '${r.infoobject}' requires values, variables or a node_variable.`);
@@ -2423,12 +2472,12 @@ function buildRestrictionGroup(r: KeyFigureRestriction, variables: RestrictionVa
     return id;
   };
   const tokens = (r.values ?? []).map((v) =>
-    r.hierarchy ? buildNodeToken(v, r.hierarchy) : buildFilterToken(v, 'asFilter', variables.ids)
+    r.hierarchy ? buildNodeToken(v, r.hierarchy, refOf(r)) : buildFilterToken(v, 'asFilter', variables.ids)
   );
   for (const ref of r.variables ?? []) {
     tokens.push(buildVariableToken(idOf(ref.name), 'asFilter', ref, variables.selectionTypes.get(ref.name.toUpperCase())));
   }
-  if (r.node_variable) tokens.push(buildNodeVariableToken(idOf(r.node_variable), r.hierarchy!));
+  if (r.node_variable) tokens.push(buildNodeVariableToken(idOf(r.node_variable), r.hierarchy!, refOf(r)));
   const constant = r.constant_selection ? ' constantSelection="true"' : '';
   return `<Qry:groups infoObject="${iobj}"${constant}>
     ${tokens.join('\n    ')}
@@ -2436,6 +2485,11 @@ function buildRestrictionGroup(r: KeyFigureRestriction, variables: RestrictionVa
 }
 
 /** Build the additional restriction groups (one per characteristic) for a member. */
+/** Version and key date of a restriction's hierarchy. */
+function refOf(r: { hierarchy_version?: string; hierarchy_date?: string }): HierarchyRef {
+  return { version: r.hierarchy_version || undefined, date: normalizeHierarchyDate(r.hierarchy_date) };
+}
+
 export function buildRestrictionGroups(
   restrictions: KeyFigureRestriction[] | undefined,
   variables: RestrictionVariables = NO_RESTRICTION_VARIABLES
@@ -2537,11 +2591,13 @@ async function readQueryHierarchy(
   client: BwClient,
   characteristic: string,
   hierarchy: string,
-  provider: string
+  provider: string,
+  ref: HierarchyRef = {}
 ): Promise<QueryHierarchyIndex | undefined> {
   const { body } = await client.rawGet(
     `/sap/bw/modeling/comp/hierarchy?characteristic=${encodeURIComponent(characteristic)}` +
-      `&hierarchy=${encodeURIComponent(hierarchy.toUpperCase())}&date=99991231` +
+      `&hierarchy=${encodeURIComponent(hierarchy.toUpperCase())}&date=${ref.date ?? '99991231'}` +
+      (ref.version ? `&version=${encodeURIComponent(ref.version)}` : '') +
       `&iprov=${encodeURIComponent(provider)}&restnodes=false&members=true&maxlevels=99`,
     {}
   );
@@ -2557,15 +2613,27 @@ export type SwitchTargetLookup = (characteristic: string) => QueryHierarchyIndex
  * the target hierarchy is known for the characteristic, each node takes its internal
  * key, text and node kind from there — a node can be a text node in one hierarchy
  * and a value in another. Otherwise a renamed node keeps no text, since the stored
- * one describes the old node. Returns the rewritten XML and the number of tokens changed.
+ * one describes the old node. A node that keeps its name but changes its kind because the
+ * target has it only as the other kind is listed in kindChanges. A version or key date in
+ * ref replaces the one the switched restrictions have. Returns the rewritten XML and the
+ * number of tokens changed.
  */
+export interface NodeKindChange {
+  characteristic: string;
+  node: string;
+  from: 'text node' | 'characteristic value';
+  to: 'text node' | 'characteristic value';
+}
+
 export function switchHierarchyInXml(
   xml: string,
   fromHierarchy: string,
   toHierarchy: string,
   nodeMap: Record<string, string> = {},
-  targets?: SwitchTargetLookup
-): { xml: string; count: number } {
+  targets?: SwitchTargetLookup,
+  ref: HierarchyRef = {}
+): { xml: string; count: number; kindChanges: NodeKindChange[] } {
+  const kindChanges: NodeKindChange[] = [];
   const fromEsc = escapeXml(fromHierarchy);
   const toEsc = escapeXml(toHierarchy);
   const groups = [...xml.matchAll(GROUPS_RE)].map((g) => ({
@@ -2580,6 +2648,19 @@ export function switchHierarchyInXml(
     count++;
     let newOpen = openTag.replace(`hierarchyName="${fromEsc}"`, `hierarchyName="${toEsc}"`);
     let body = full.slice(openTag.length);
+    if (ref.date || ref.version) {
+      const attrs = hierarchyRefAttrs(ref);
+      if (ref.date) newOpen = newOpen.replace(/hierarchyDateTo="[^"]*" hierarchyDateToFlag="[^"]*"/, attrs.date);
+      if (ref.version) newOpen = newOpen.replace(/hierarchyVersion="[^"]*" hierarchyVersionFlag="[^"]*"/, attrs.version);
+      if (ref.version) {
+        body = body.replace(/<Qry:version>[\s\S]*?<\/Qry:version>|<Qry:version\/>/,
+          `<Qry:version>\n          <Qry:type>Value</Qry:type>\n          <Qry:value>${escapeXml(ref.version)}</Qry:value>\n        </Qry:version>`);
+      }
+      if (ref.date) {
+        body = body.replace(/<Qry:dateTo>[\s\S]*?<\/Qry:dateTo>|<Qry:dateTo\/>/,
+          `<Qry:dateTo>\n          <Qry:type>Value</Qry:type>\n          <Qry:value>${ref.date}</Qry:value>\n        </Qry:dateTo>`);
+      }
+    }
     // The modeling tools write type before value, the server returns value first.
     body = body.replace(/<Qry:name>[\s\S]*?<\/Qry:name>/, (name) =>
       name.replace(/<Qry:value>[^<]*<\/Qry:value>/, `<Qry:value>${toEsc}</Qry:value>`)
@@ -2595,6 +2676,10 @@ export function switchHierarchyInXml(
     const named = targetIndex ? hierarchyNodesNamed(targetIndex, targetName) : {};
     const wasTextNode = /<Qry:toValue\b/.test(body);
     const target = (wasTextNode ? named.text ?? named.value : named.value ?? named.text) ?? targetIndex?.get(targetName);
+    if (target && cha && target.textNode !== wasTextNode) {
+      const kind = (text: boolean) => (text ? 'text node' : 'characteristic value') as NodeKindChange['from'];
+      kindChanges.push({ characteristic: cha, node: targetName, from: kind(wasTextNode), to: kind(target.textNode) });
+    }
     if (target) {
       const newFromValue = fromValue
         .replace(/\binternalValue="[^"]*"/, `internalValue="${escapeXml(target.internal)}"`)
@@ -2616,23 +2701,30 @@ export function switchHierarchyInXml(
     }
     return newOpen + body;
   });
-  return { xml: out, count };
+  return { xml: out, count, kindChanges };
 }
 
 /** Reads hierarchies in the context of a provider and resolves the nodes restrictions name. */
 function hierarchyNodeResolver(client: BwClient, provider: string) {
   const cache = new Map<string, QueryHierarchyIndex | null>();
-  const key = (cha: string, hierarchy: string) => `${cha}|${hierarchy.toUpperCase()}`;
-  const nodesOf = async (cha: string, hierarchy: string): Promise<QueryHierarchyIndex | null> => {
-    const k = key(cha, hierarchy);
+  const key = (cha: string, hierarchy: string, ref: HierarchyRef = {}) =>
+    `${cha}|${hierarchy.toUpperCase()}|${ref.version ?? ''}|${ref.date ?? ''}`;
+  const nodesOf = async (cha: string, hierarchy: string, ref: HierarchyRef = {}): Promise<QueryHierarchyIndex | null> => {
+    const k = key(cha, hierarchy, ref);
     if (!cache.has(k)) {
       let nodes: QueryHierarchyIndex | undefined | null;
       try {
-        nodes = provider ? await readQueryHierarchy(client, cha, hierarchy, provider) : null;
+        nodes = provider ? await readQueryHierarchy(client, cha, hierarchy, provider, ref) : null;
       } catch {
         nodes = null;
       }
-      if (nodes === undefined) throw new Error(`Characteristic ${cha} has no hierarchy named ${hierarchy.toUpperCase()}.`);
+      if (nodes === undefined) {
+        const what = [ref.version ? `in version ${ref.version}` : '', `valid on ${ref.date ?? '99991231'}`].filter(Boolean).join(' ');
+        throw new Error(
+          `Characteristic ${cha} has no hierarchy named ${hierarchy.toUpperCase()} ${what}.` +
+          (ref.date ? '' : ' A hierarchy valid for a period only needs hierarchy_date, a key date within that period.'),
+        );
+      }
       cache.set(k, nodes);
     }
     return cache.get(k)!;
@@ -2667,7 +2759,7 @@ function hierarchyNodeResolver(client: BwClient, provider: string) {
     for (const r of restrictions) {
       if (!r.hierarchy) continue;
       const cha = r.infoobject.toUpperCase();
-      const nodes = await nodesOf(cha, r.hierarchy);
+      const nodes = await nodesOf(cha, r.hierarchy, refOf(r));
       if (!nodes) {
         // Unread hierarchy: the caller's word is all there is to tell the two kinds apart.
         for (const v of r.values ?? []) if (v.node_type) v.value_node = v.node_type === 'value';
@@ -2727,7 +2819,8 @@ async function checkHierarchyNodes(
 
   for (const op of switches) {
     const to = op.to_hierarchy!;
-    switchTargets.set(op, (cha) => cache.get(key(cha, to)));
+    const ref = refOf(op);
+    switchTargets.set(op, (cha) => cache.get(key(cha, to, ref)));
     let scope: string;
     if (op.member_id || op.description || op.component_name) {
       // A member added earlier in the same call is not in the stored query yet.
@@ -2748,7 +2841,7 @@ async function checkHierarchyNodes(
     for (const g of scope.matchAll(GROUPS_RE)) {
       const cha = g[0].match(/^<Qry:groups\b[^>]*?\binfoObject="([^"]+)"/)?.[1];
       if (!cha || !g[0].includes(`hierarchyName="${from}"`)) continue;
-      const nodes = await nodesOf(cha, op.to_hierarchy!);
+      const nodes = await nodesOf(cha, op.to_hierarchy!, ref);
       if (!nodes) continue;
       for (const t of g[0].matchAll(/<Qry:tokens\b[^>]*?(\/>|>[\s\S]*?<\/Qry:tokens>)/g)) {
         const openTag = t[0].match(/^<Qry:tokens\b[^>]*?\/?>/)?.[0] ?? '';
@@ -4257,6 +4350,7 @@ export async function bwUpdateQueryKeyFigures(
       if (op.node_map !== undefined && (typeof op.node_map !== 'object' || Array.isArray(op.node_map))) {
         throw new Error('node_map must be an object mapping old node names to new ones.');
       }
+      op.hierarchy_date = normalizeHierarchyDate(op.hierarchy_date, 'switch_hierarchy: hierarchy_date');
       continue;
     }
     if (
@@ -4345,6 +4439,7 @@ export async function bwUpdateQueryKeyFigures(
   for (const op of ops) for (const r of op.restrictions ?? []) touchedCharacteristics.add(r.infoobject.toUpperCase());
 
   const summary: string[] = [];
+  const nodeKindChanges: NodeKindChange[] = [];
   const mutate = (xml: string): string => {
     let doc = xml;
     const conversionVariablesBefore = touchesConversions ? conversionVariableIds(doc) : undefined;
@@ -4572,12 +4667,13 @@ export async function bwUpdateQueryKeyFigures(
           end = cd.end;
           scope = `the ${kind === 'characteristics' ? 'characteristic' : 'key figure'} structure`;
         }
-        const switched = switchHierarchyInXml(doc.slice(start, end), from, to, op.node_map, switchTargets.get(op));
+        const switched = switchHierarchyInXml(doc.slice(start, end), from, to, op.node_map, switchTargets.get(op), refOf(op));
         if (switched.count === 0) {
           throw new Error(`switch_hierarchy: no node restriction on hierarchy '${from}' found in ${scope}.`);
         }
         doc = doc.slice(0, start) + switched.xml + doc.slice(end);
         summary.push(`switch ${switched.count} node restriction(s) in ${scope} from ${from} to ${to}`);
+        nodeKindChanges.push(...switched.kindChanges);
       }
     }
     // The modeling tools refuse a characteristic restricted in both structures.
@@ -4604,6 +4700,14 @@ export async function bwUpdateQueryKeyFigures(
     query_name: args.query_name.toUpperCase(),
     applied_operations: summary,
     check_messages: messages,
+    ...(nodeKindChanges.length > 0
+      ? {
+          warning:
+            `${nodeKindChanges.length} node(s) changed their kind in the switch: the target hierarchy has the name only ` +
+            'as the other kind. Check them in node_kind_changed; name the intended node with node_map where it is called differently there.',
+          node_kind_changed: nodeKindChanges,
+        }
+      : {}),
   });
 }
 

@@ -290,6 +290,17 @@ function parseSelectionGroups(
       if (fromValueDesc) tok['valueDesc'] = fromValueDesc;
       const hierarchy = t['@_hierarchyName'] as string | undefined;
       if (hierarchy) tok['hierarchy'] = hierarchy;
+      // Version and key date of the hierarchy: attributes on a node, a hierarchy reference on a node variable.
+      const reference = t['Qry:hierarchyReference'] as Record<string, Record<string, unknown> | undefined> | undefined;
+      const fixed = (attr: string, element: string): string | undefined => {
+        if (t[`@_${attr}Flag`] === 'Value') return String(t[`@_${attr}`] ?? '') || undefined;
+        const ref = reference?.[element];
+        return ref?.['Qry:type'] === 'Value' ? String(ref['Qry:value'] ?? '') || undefined : undefined;
+      };
+      const hierarchyVersion = fixed('hierarchyVersion', 'Qry:version');
+      if (hierarchyVersion) tok['hierarchyVersion'] = hierarchyVersion;
+      const hierarchyDate = fixed('hierarchyDateTo', 'Qry:dateTo');
+      if (hierarchyDate && !/^0+$/.test(hierarchyDate)) tok['hierarchyDate'] = hierarchyDate;
       // A text node names 0HIER_NODE in toValue; a value node of the hierarchy has none.
       if (tok['selectionType'] === 'nodes' && t['Qry:toValue'] === undefined) tok['valueNode'] = true;
       return tok;
@@ -718,7 +729,11 @@ export function formatMemberSelection(selections: Record<string, unknown>[]): st
         continue;
       }
       const not = t['exclude'] ? 'NOT ' : '';
-      const inHierarchy = t['hierarchy'] ? ` in hierarchy ${t['hierarchy']}` : '';
+      const inHierarchy = t['hierarchy']
+        ? ` in hierarchy ${t['hierarchy']}` +
+          (t['hierarchyVersion'] ? ` version ${String(t['hierarchyVersion'])}` : '') +
+          (t['hierarchyDate'] ? ` on ${String(t['hierarchyDate'])}` : '')
+        : '';
       if (t['tokenType'] === 'SelectionVariable') {
         const kind = t['selectionType'] === 'nodes' ? 'node variable' : 'variable';
         const compare = t['operator'] ? ` ${String(t['operator'])} ` : '=';

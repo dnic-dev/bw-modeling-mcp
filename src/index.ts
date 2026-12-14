@@ -422,8 +422,20 @@ const MEMBER_RESTRICTION_ITEM = {
         'Hierarchy of the characteristic (e.g. "HIERARCHY_NAME"). When set, each value is a ' +
         'node of that hierarchy, restricting to the node and everything below it: a text node ' +
         'by its name, or a characteristic value in the tree by its external or internal key. ' +
-        'Intervals and exclusions are not available for nodes. Version and key date stay blank. ' +
-        'Also the hierarchy node_variable selects nodes of.',
+        'Intervals and exclusions are not available for nodes. Also the hierarchy node_variable selects nodes of.',
+    },
+    hierarchy_version: {
+      type: 'string',
+      description:
+        'With hierarchy: the hierarchy version the nodes are taken from. Omitted, the restriction follows the ' +
+        'version the query runs with.',
+    },
+    hierarchy_date: {
+      type: 'string',
+      description:
+        'With hierarchy: key date the hierarchy is read on (YYYYMMDD or YYYY-MM-DD). Omitted, the restriction ' +
+        'follows the key date of the query. Needed for a hierarchy that is valid for a period only: without it ' +
+        'such a hierarchy is not found.',
     },
     node_variable: {
       type: 'string',
@@ -4308,7 +4320,19 @@ const TOOL_DEFINITIONS = [
                   additionalProperties: { type: 'string' },
                   description:
                     'Node renames for "switch_hierarchy", old node name to new node name, for nodes named ' +
-                    'differently in the new hierarchy. Nodes not listed keep their name.',
+                    'differently in the new hierarchy. Nodes not listed keep their name. A node keeps its kind ' +
+                    '(text node or characteristic value) where the new hierarchy has the name as that kind; a node ' +
+                    'that changes its kind is listed in node_kind_changed of the result, with a warning.',
+                },
+                hierarchy_version: {
+                  type: 'string',
+                  description: '"switch_hierarchy": hierarchy version of the switched restrictions. Omitted, they keep the one they have.',
+                },
+                hierarchy_date: {
+                  type: 'string',
+                  description:
+                    '"switch_hierarchy": key date of the switched restrictions (YYYYMMDD or YYYY-MM-DD), also the date ' +
+                    'the new hierarchy is checked on. Omitted, they keep the one they have.',
                 },
               },
               required: ['action'],
