@@ -1,6 +1,6 @@
 import { BwClient } from '../bw-client.js';
 import type { Platform } from '../platform.js';
-import { queryTable, sqlLiteral, inListBatches } from './metadata_sql.js';
+import { queryTable, sqlLiteral, inListBatches, pickTexts } from './metadata_sql.js';
 import { providerTypes } from './metadata_tables.js';
 
 interface SearchEntry {
@@ -449,10 +449,7 @@ async function longTexts(client: BwClient, table: string, key: string, names: st
         `SELECT ${key}, langu, txtlg FROM ${table} WHERE ${key} IN (${batch}) AND objvers = 'A'`,
         500,
       );
-      const col = key.toUpperCase();
-      for (const r of rows) {
-        if (r.TXTLG && (r.LANGU === 'E' || !texts.has(r[col]))) texts.set(r[col], r.TXTLG.trim());
-      }
+      for (const [name, t] of pickTexts(rows, key.toUpperCase(), client)) texts.set(name, t);
     } catch {
       // A description is an enrichment; the name identifies the object.
     }

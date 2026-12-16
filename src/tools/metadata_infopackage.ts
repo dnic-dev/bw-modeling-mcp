@@ -1,5 +1,5 @@
 import type { BwClient } from '../bw-client.js';
-import { queryTable, sqlLiteral, formatStamp, inListBatches, type Row } from './metadata_sql.js';
+import { queryTable, sqlLiteral, formatStamp, inListBatches, pickText, pickTexts, type Row } from './metadata_sql.js';
 import { readRequestErrors, formatRequestErrors, isRedRequest } from './metadata_reqmess.js';
 
 /**
@@ -391,8 +391,7 @@ async function listByDataSource(client: BwClient, dataSource: string): Promise<s
         `SELECT logdpid, langu, text FROM rsldpiot WHERE logdpid IN (${batch})`,
         400,
       );
-      for (const r of t.filter((r) => r.LANGU === 'E')) texts.set(r.LOGDPID, r.TEXT);
-      for (const r of t) if (!texts.has(r.LOGDPID) && r.TEXT) texts.set(r.LOGDPID, r.TEXT);
+      for (const [id, text] of pickTexts(t, 'LOGDPID', client, 'TEXT')) texts.set(id, text);
     } catch {
       // A description is an enrichment; the id alone identifies the InfoPackage.
     }
@@ -561,8 +560,7 @@ export async function readInfoPackage(client: BwClient, objectName: string): Pro
     50,
   ).catch(() => [] as Row[]);
 
-  const description =
-    texts.find((t) => t.LANGU === 'E' && t.TEXT)?.TEXT ?? texts.find((t) => t.TEXT)?.TEXT ?? '';
+  const description = pickText(texts, client, 'TEXT') ?? '';
   const header = settings.rows[0];
 
   const out: string[] = [];

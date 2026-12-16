@@ -5,6 +5,8 @@ import {
   formatStamp,
   durationSeconds,
   inListBatches,
+  pickText,
+  pickTexts,
   type Row,
 } from './metadata_sql.js';
 import { chainRunLoadErrors } from './metadata_reqmess.js';
@@ -126,8 +128,7 @@ async function variantTexts(client: BwClient, variants: string[]): Promise<Map<s
         `SELECT variante, langu, txtlg FROM rspcvariantt WHERE variante IN (${batch})`,
         200,
       );
-      for (const r of rows.filter((r) => r.LANGU === 'E')) texts.set(r.VARIANTE, r.TXTLG);
-      for (const r of rows) if (!texts.has(r.VARIANTE)) texts.set(r.VARIANTE, r.TXTLG);
+      for (const [v, t] of pickTexts(rows, 'VARIANTE', client)) texts.set(v, t);
     } catch {
       // A description is an enrichment; the technical name identifies the step.
     }
@@ -181,12 +182,13 @@ export async function readChainRuns(client: BwClient, chainName: string): Promis
   out.push('Source: metadata tables (read-only — the route for a system that does not register');
   out.push('        the RV_C_PCM* monitoring services; the chain definition is object_type="RSPC")');
 
-  const [text] = await queryTable(
+  const textRows = await queryTable(
     client,
     `SELECT txtlg, langu FROM rspcchaint WHERE chain_id = '${sqlLiteral(chain)}'`,
     20,
   ).catch(() => [] as Row[]);
-  if (text?.TXTLG) out.push(`Description:        ${text.TXTLG.trim()}`);
+  const chainText = pickText(textRows, client);
+  if (chainText) out.push(`Description:        ${chainText}`);
 
   if (runs.length === 0) {
     out.push('');
