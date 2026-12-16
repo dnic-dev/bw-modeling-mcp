@@ -388,12 +388,14 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
   {
     name: 'bw_manage',
     discriminator: 'operation',
-    purpose: 'Repository management: InfoAreas, moving objects, package and transport assignment, transport tasks.',
+    purpose: 'Repository management: InfoAreas, moving objects, package and transport assignment, transport tasks and the objects recorded on them.',
     members: [
       op('create_infoarea', 'bw_create_infoarea'),
       op('move_object', 'bw_move_object'),
       op('change_package', 'bw_change_package'),
       op('create_transport_task', 'bw_create_transport_task'),
+      op('move_transport_objects', 'bw_move_transport_objects'),
+      op('reassign_transport_task', 'bw_reassign_transport_task'),
       op('changeable_transports', 'bw_list_changeable_transports'),
     ],
   },

@@ -383,7 +383,8 @@ src/
     ├── search.ts         # bw_search, bw_xref
     ├── system_profile.ts # bw_system_profile — platform, published endpoint groups and the two
     │                     # preconditions (Accept-header handling, ADT DataPreview access)
-    ├── transport.ts      # bw_create_transport_task — add a task to a workbench transport
+    ├── transport.ts      # bw_create_transport_task, bw_move_transport_objects,
+    │                     # bw_reassign_transport_task — ADT transport organizer
     ├── variable.ts       # bw_create_variable — create a reusable Variable (ELEM) via comp/enq +
     │                     # /variable/<name>/a
     └── transformation.ts # bw_get_transformation, bw_create_transformation,
@@ -501,6 +502,7 @@ BPC Business Process Flows use the services of the BPC web client, not `/sap/bw/
 | Move objects | `POST /sap/bw/modeling/move_requests` |
 | BW Transport | `/sap/bw/modeling/cto` |
 | Change package (CTO write) | `POST /sap/bw/modeling/cto/write?package=...&corrnum=...&simulate=false` |
+| Transport organizer (ADT) | `POST /sap/bc/adt/cts/transportrequests/{request}/tasks`, `POST …/{task}/moveobjects`, `POST …/{task}/reassign` |
 | Jobs | `/sap/bw/modeling/jobs` |
 | BW Content (install) | `/sap/bw/modeling/bwcontent/installation` |
 | Component Refactor | `/sap/bw/modeling/comprefactor` |

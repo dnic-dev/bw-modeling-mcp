@@ -1,6 +1,6 @@
 # Tools Reference
 
-Every tool the server exposes — 187 in total — with what it does and the parameters that matter.
+Every tool the server exposes — 189 in total — with what it does and the parameters that matter.
 Tools marked _(Read only)_ change nothing in BW; everything else writes, activates, runs, or unlocks.
 A writing tool refuses a parameter it does not declare and names the ones it takes, so a misspelt
 parameter cannot be reported as applied.
@@ -50,7 +50,7 @@ full list keeps working.
 | `bw_write_process_chain` | `operation` | `create` (create_process_chain), `update` (update_process_chain), `append_dtp` (append_process_chain_dtp), `swap_dtp` (swap_process_chain_dtp), `add_program` (add_process_chain_program), `add_decision` (add_process_chain_decision), `add_plswitch` (add_process_chain_plswitch), `add_edge` (add_process_chain_edge), `remove_edge` (remove_process_chain_edge), `remove_step` (remove_process_chain_step), `add_error_links` (add_process_chain_error_links), `create_decision_variant` (create_decision_variant) |
 | `bw_write_bpf` | `operation` | `create_template` (create_bpf_template), `copy_template` (copy_bpf_template), `new_version` (new_bpf_template_version), `edit` (edit_bpf_template), `update_template` (update_bpf_template), `validate` (validate_bpf_template), `activate` (activate_bpf_template), `unlock` (unlock_bpf_template), `delete_draft` (delete_bpf_template_draft), `add_to_transport` (add_bpf_template_to_transport), `add_activity` (add_bpf_activity), `update_activity` (update_bpf_activity), `remove_activity` (remove_bpf_activity), `move_activity` (move_bpf_activity), `add_action` (add_bpf_action), `update_action` (update_bpf_action), `remove_action` (remove_bpf_action), `move_action` (move_bpf_action) |
 | `bw_run_bpf` | `operation` | `create_instance` (create_bpf_instance), `start_instance` (start_bpf_instance), `suspend_instance` (suspend_bpf_instance), `resume_instance` (resume_bpf_instance), `reset_instance` (reset_bpf_instance), `finalize_instance` (finalize_bpf_instance), `archive_instance` (archive_bpf_instance), `delete_instance` (delete_bpf_instance), `change_instance_owner` (change_bpf_instance_owner), `set_activity_performers` (set_bpf_activity_performers), `complete_activity` (complete_bpf_activity), `reopen_activity` (reopen_bpf_activity), `approve_activity` (approve_bpf_activity), `reject_activity` (reject_bpf_activity) |
-| `bw_manage` | `operation` | `create_infoarea` (create_infoarea), `move_object` (move_object), `change_package` (change_package), `create_transport_task` (create_transport_task), `changeable_transports` (list_changeable_transports) |
+| `bw_manage` | `operation` | `create_infoarea` (create_infoarea), `move_object` (move_object), `change_package` (change_package), `create_transport_task` (create_transport_task), `move_transport_objects` (move_transport_objects), `reassign_transport_task` (reassign_transport_task), `changeable_transports` (list_changeable_transports) |
 | `bw_describe` | — | the catalogue, or the full parameter definition of one operation |
 
 ---
@@ -248,6 +248,12 @@ Reassign an existing BW object to a different package (Development Class) and re
 
 ### `bw_create_transport_task`
 Add a task (sub-request) for a user to an existing workbench transport request.
+
+### `bw_move_transport_objects`
+Move objects recorded on one transport task to a task of another request, "Move to another Request or Task" in Eclipse. `objects` names them by `type` and `name`; `all_objects` moves everything and leaves the empty task behind. All objects are moved or none, and the lock on each object moves along. Given a request as `target`, its modifiable task of the same owner is used if there is exactly one. An unclassified target task becomes a development task. SAP moves objects between different requests only, not between two tasks of the same request. The objects themselves are neither changed nor activated. BW/4HANA on SAP_BASIS 7.56 or higher.
+
+### `bw_reassign_transport_task`
+Place a task with everything recorded on it under another transport request, "Reassign Task" in Eclipse. Task number, owner, objects and locks stay. Task and target request must be modifiable. BW/4HANA only.
 
 ### `bw_list_changeable_transports`
 List transport requests and their tasks via the BW transport state (`cto/check`).

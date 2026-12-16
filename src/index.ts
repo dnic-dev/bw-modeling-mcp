@@ -153,7 +153,7 @@ import { bwCreatePlanningFilter, bwUpdatePlanningFilter, type CreatePlanningFilt
 import { bwListProcessChainRuns, bwGetProcessChainRunDetail, bwListProcessChainLastStatus } from './tools/process_chain_monitor.js';
 import { bwCreateProcessChain, bwUpdateProcessChain, bwActivateProcessChain, bwAddProcessChainErrorLinks, bwSwapProcessChainDtp, bwAppendProcessChainDtp, bwAddProcessChainProgram, bwAddProcessChainDecision, bwAddProcessChainPlanningSwitch, bwAddProcessChainEdge, bwRemoveProcessChainEdge, bwRemoveProcessChainStep, bwCreateDecisionVariant, CreateProcessChainParams, UpdateProcessChainParams, EdgeDef, EdgeStatus, TriggerEventConfig } from './tools/processchain_write.js';
 import { bwStartProcessChain, bwRestartProcessChainStep, MAX_WAIT_SECONDS } from './tools/process_chain_run.js';
-import { bwCreateTransportTask } from './tools/transport.js';
+import { bwCreateTransportTask, bwMoveTransportObjects, bwReassignTransportTask, type TransportObjectRef } from './tools/transport.js';
 import { bwListBpfTemplates, bwListBpfTemplateVersions, bwGetBpfTemplate, bwGetBpfReportVariables, bwListBpfWebApplications } from './tools/bpf.js';
 import {
   bwCreateBpfTemplate, bwCopyBpfTemplate, bwNewBpfTemplateVersion, bwEditBpfTemplate, bwUpdateBpfTemplate, bwValidateBpfTemplate,
@@ -8687,6 +8687,66 @@ const TOOL_DEFINITIONS = [
       },
     },
     {
+      name: 'bw_move_transport_objects',
+      description:
+        'Move objects recorded on one transport task to a task of another request; the lock on each object moves along. ' +
+        'SAP does not move objects between two tasks of the same request. ' +
+        'All objects are moved or none. The objects themselves are not changed or activated. ' +
+        'To move a whole task under another request use bw_reassign_transport_task. ' +
+        'bw_list_changeable_transports with include_objects shows the tasks and what is recorded on them.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          source: {
+            type: 'string',
+            description: 'Task the objects are recorded on now (e.g. DEVK900123). A request only where the objects are recorded on the request itself.',
+          },
+          target: {
+            type: 'string',
+            description: 'Task of another request to move the objects to. Given a request, its modifiable task of the source task\'s owner is used, if there is exactly one.',
+          },
+          objects: {
+            type: 'array',
+            description: 'The objects to move. Either this or all_objects.',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string', description: 'Object type as recorded, e.g. "ADSO", "TRFN", "DTPA", "CLAS".' },
+                name: { type: 'string', description: 'Object name as recorded (e.g. "OBJECT_NAME").' },
+                pgmid: { type: 'string', description: 'Program id, e.g. "R3TR" or "LIMU". Only needed when type and name are recorded under more than one.' },
+              },
+              required: ['type', 'name'],
+            },
+          },
+          all_objects: {
+            type: 'boolean',
+            description: 'true moves everything recorded on the source and leaves the empty task behind.',
+          },
+        },
+        required: ['source', 'target'],
+      },
+    },
+    {
+      name: 'bw_reassign_transport_task',
+      description:
+        'Reassign a task with everything recorded on it to another transport request. Task number, owner, objects and locks stay; only the request above it changes. ' +
+        'Task and target request must be modifiable. To move single objects use bw_move_transport_objects.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: {
+            type: 'string',
+            description: 'Task to reassign (e.g. DEVK900124).',
+          },
+          target_request: {
+            type: 'string',
+            description: 'Request the task is placed under (e.g. DEVK900130).',
+          },
+        },
+        required: ['task', 'target_request'],
+      },
+    },
+    {
       name: 'bw_list_bpf_templates',
       description:
         'List the BPC Business Process Flow templates of an environment: id, description, status (A released, E draft in editing), ' +
@@ -10928,6 +10988,22 @@ async function handleToolCall(
         text = await bwCreateTransportTask(client, {
           transportRequest: args?.transport_request as string,
           user: args?.user as string,
+        });
+        break;
+
+      case 'bw_move_transport_objects':
+        text = await bwMoveTransportObjects(client, {
+          source: args?.source as string,
+          target: args?.target as string,
+          objects: args?.objects as TransportObjectRef[] | undefined,
+          allObjects: args?.all_objects as boolean | undefined,
+        });
+        break;
+
+      case 'bw_reassign_transport_task':
+        text = await bwReassignTransportTask(client, {
+          task: args?.task as string,
+          targetRequest: args?.target_request as string,
         });
         break;
 
