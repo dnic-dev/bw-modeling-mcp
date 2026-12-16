@@ -1,5 +1,5 @@
 import type { BwClient } from '../bw-client.js';
-import { queryTable, sqlLiteral, formatStamp, inListBatches, type Row } from './metadata_sql.js';
+import { queryTable, sqlLiteral, formatStamp, inListBatches, pickText, pickTexts, type Row } from './metadata_sql.js';
 
 /**
  * Read an Analysis Process (APD, TLOGO ANPR) from its metadata table.
@@ -297,13 +297,12 @@ export async function describeQueryFields(client: BwClient, nodes: ApdNode[]): P
   const measures = new Map<string, string>();
   for (const batch of inListBatches(uids, 150)) {
     try {
-      for (const r of await queryTable(
+      const textRows = await queryTable(
         client,
         `SELECT eltuid, langu, txtlg FROM rszelttxt WHERE objvers = 'A' AND eltuid IN (${batch})`,
         500,
-      )) {
-        if (r.TXTLG && (r.LANGU === 'E' || !texts.has(r.ELTUID))) texts.set(r.ELTUID, r.TXTLG.trim());
-      }
+      );
+      for (const [uid, t] of pickTexts(textRows, 'ELTUID', client)) texts.set(uid, t);
       for (const r of await queryTable(
         client,
         `SELECT eltuid, low FROM rszrange WHERE objvers = 'A' AND iobjnm = '1KYFNM' AND eltuid IN (${batch})`,
@@ -422,8 +421,7 @@ export async function readAnalysisProcess(client: BwClient, processName: string)
     await queryTable(client, `SELECT tlogo, objnm FROM rsant_processi WHERE process = '${name}' AND objvers = '${version}'`, 200),
   ];
 
-  const description =
-    texts.find((t) => t.SPRAS === 'E' && t.TXTLG)?.TXTLG ?? texts.find((t) => t.TXTLG)?.TXTLG ?? '';
+  const description = pickText(texts, client, 'TXTLG', 'SPRAS') ?? '';
 
   const out: string[] = [];
   out.push(`Analysis Process: ${head.PROCESS}`);

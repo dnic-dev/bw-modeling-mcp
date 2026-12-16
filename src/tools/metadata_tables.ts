@@ -8,6 +8,7 @@ import {
   formatStamp,
   durationSeconds,
   SAP_LANGUAGE,
+  pickText,
   type Row,
 } from './metadata_sql.js';
 
@@ -281,7 +282,7 @@ async function readTransformation(client: BwClient, tranId: string): Promise<str
   out.push(`Transformation: ${header.TRANID}`);
   out.push(`Source: metadata tables (read-only — this system publishes no REST resource for TRFN)`);
   out.push(`Status: ${header.OBJSTAT === 'ACT' ? 'active' : header.OBJSTAT || '?'}`);
-  const text = texts.find((t) => t.TXTLG)?.TXTLG;
+  const text = pickText(texts, client);
   if (text) out.push(`Description: ${text}`);
   out.push(`ABAP Program: ${header.TRANPROG || '(none)'}`);
   out.push(`Source: ${header.SOURCETYPE} ${header.SOURCENAME}`);
@@ -462,7 +463,7 @@ async function readDtp(client: BwClient, dtpName: string): Promise<string> {
   out.push(`Status: ${header.ACTIVFL === 'X' ? 'active' : 'inactive'}`);
   // RSBKDTPT is frequently empty — the REST API then derives the description from the
   // path, and so does this.
-  const text = texts.find((t) => t.TXTLG)?.TXTLG || `${header.SRC} -> ${header.TGT}`;
+  const text = pickText(texts, client) || `${header.SRC} -> ${header.TGT}`;
   out.push(`Description: ${text}`);
   out.push('');
   out.push(`Source: ${header.SRCTLOGO || header.SRCTP} ${header.SRC}`);
@@ -800,7 +801,7 @@ async function readOdso(client: BwClient, odsoName: string): Promise<string> {
   out.push(`Classic DSO: ${head.ODSOBJECT}`);
   out.push('Source: metadata tables (read-only — BW/4HANA has no such object type, so this');
   out.push('        server offers no REST tool for it on any release)');
-  const text = texts.find((t) => t.TXTLG)?.TXTLG;
+  const text = pickText(texts, client);
   if (text) out.push(`Description: ${text}`);
   out.push(`InfoArea:    ${head.INFOAREA || '(none)'}`);
   out.push(`Type:        ${ODSO_TYPES[head.ODSOTYPE] ?? `unknown (${head.ODSOTYPE})`}`);
@@ -889,7 +890,7 @@ async function readCube(client: BwClient, cubeName: string): Promise<string> {
   out.push(`${isMulti ? 'MultiProvider' : 'InfoCube'}: ${head.INFOCUBE}`);
   out.push('Source: metadata tables (read-only — BW/4HANA has no such object type, so this');
   out.push('        server offers no REST tool for it on any release)');
-  const text = texts.find((t) => t.TXTLG)?.TXTLG;
+  const text = pickText(texts, client);
   if (text) out.push(`Description: ${text}`);
   out.push(`InfoArea:    ${head.INFOAREA || '(none)'}`);
   out.push(`Type:        ${CUBE_TYPES[head.CUBETYPE] ?? `unknown (${head.CUBETYPE})`}` +
@@ -1133,7 +1134,7 @@ async function readProcessChain(client: BwClient, chainName: string): Promise<st
         ),
         queryTable(
           client,
-          `SELECT type, variante, txtlg FROM rspcvariantt WHERE objvers = 'A' AND variante IN (${list})`,
+          `SELECT type, variante, langu, txtlg FROM rspcvariantt WHERE objvers = 'A' AND variante IN (${list})`,
           500,
         ),
       ]);
@@ -1141,9 +1142,14 @@ async function readProcessChain(client: BwClient, chainName: string): Promise<st
         const k = `${r.TYPE}|${r.VARIANTE}`;
         params.set(k, [...(params.get(k) ?? []), r]);
       }
+      const byVariant = new Map<string, Row[]>();
       for (const r of tRows) {
         const k = `${r.TYPE}|${r.VARIANTE}`;
-        if (r.TXTLG && !variantTexts.has(k)) variantTexts.set(k, r.TXTLG);
+        byVariant.set(k, [...(byVariant.get(k) ?? []), r]);
+      }
+      for (const [k, rows] of byVariant) {
+        const t = pickText(rows, client);
+        if (t && !variantTexts.has(k)) variantTexts.set(k, t);
       }
     } catch {
       // Parameters are detail — the step list above stands without them.
@@ -1154,7 +1160,7 @@ async function readProcessChain(client: BwClient, chainName: string): Promise<st
   const out: string[] = [];
   out.push(`Process Chain: ${head?.CHAIN_ID ?? chainName.toUpperCase()}`);
   out.push('Source: metadata tables (read-only — this system publishes no REST resource for RSPC)');
-  const text = texts.find((t) => t.TXTLG)?.TXTLG;
+  const text = pickText(texts, client);
   if (text) out.push(`Description: ${text}`);
   if (head) {
     out.push(`Status:      ${head.ACTIVFL === 'X' ? 'active' : 'inactive'}${head.OBJSTAT ? ` (${head.OBJSTAT})` : ''}`);
