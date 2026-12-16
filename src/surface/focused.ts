@@ -159,11 +159,12 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
   {
     name: 'bw_data',
     discriminator: 'operation',
-    purpose: 'Work with data rather than definitions: filter values, DataSource preview, push into a write-interface aDSO, selective deletion, save an Analysis for Office workbook.',
+    purpose: 'Work with data rather than definitions: filter values, DataSource preview, push into a write-interface aDSO, empty an aDSO or delete selectively, save an Analysis for Office workbook.',
     members: [
       op('filter_values', 'bw_get_filter_values'),
       op('preview_datasource', 'bw_preview_datasource'),
       op('push', 'bw_push_data'),
+      op('delete_all', 'bw_delete_adso_data_all'),
       op('delete_selective', 'bw_delete_adso_data_selective'),
       op('save_afo_workbook', 'bw_save_afo_workbook'),
     ],

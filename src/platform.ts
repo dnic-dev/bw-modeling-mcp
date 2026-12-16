@@ -323,6 +323,7 @@ const BW4_ONLY: Record<string, string> = {
   bw_activate_request: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
   bw_delete_request: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
   bw_set_adso_planning_mode: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
+  bw_delete_adso_data_all: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
   bw_delete_adso_data_selective: 'the BW/4HANA manage API (/sap/bw4/v1/manage)',
 
   // Push API — /sap/bw4/v1/push.

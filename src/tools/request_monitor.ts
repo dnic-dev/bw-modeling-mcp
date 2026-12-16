@@ -64,6 +64,10 @@ interface DomainText {
 // Cap on the extra per-step log reads of one bw_get_request call.
 const MAX_STEP_LOGS = 10;
 
+// Requests one bw_delete_request call with all_requests handles; the manage API takes about half
+// a second per listed request.
+const MAX_ALL_REQUESTS = 200;
+
 // Module-scope caches for the system domain text maps. The status tables are
 // stable for the process lifetime, so they are fetched once and reused.
 let requestStatusMap: Map<string, string> | null = null;
@@ -663,7 +667,7 @@ export async function bwDeleteRequest(
       failed.push(...(res.failedRequests ?? []));
     }
   } else {
-    const refs = await listRequestRefs(client, target!, targetType, 200);
+    const refs = await listRequestRefs(client, target!, targetType, MAX_ALL_REQUESTS);
     if (refs.length === 0) {
       return JSON.stringify({
         success: true,
@@ -697,7 +701,7 @@ export async function bwDeleteRequest(
 
     // The rollback returns its load requests to the inbound queue, so re-read instead of
     // deleting the pre-rollback list.
-    const remaining = await listRequestRefs(client, target!, targetType, 200);
+    const remaining = await listRequestRefs(client, target!, targetType, MAX_ALL_REQUESTS);
     const deletable = remaining.filter((r) => !isActivationStorage(r.storage));
     if (deletable.length > 0) {
       const res = await deleteRequests(runClient, deletable, csrfToken);
@@ -705,8 +709,18 @@ export async function bwDeleteRequest(
       failed.push(...(res.failedRequests ?? []));
     }
 
+    if (refs.length >= MAX_ALL_REQUESTS || remaining.length >= MAX_ALL_REQUESTS) {
+      notes.push(
+        `One call handles at most ${MAX_ALL_REQUESTS} requests and this one reached the limit, so ` +
+        `older requests may be left. ` +
+        (targetType.toUpperCase() === 'ADSO'
+          ? 'To empty the aDSO completely use bw_delete_adso_data_all, otherwise repeat the call.'
+          : 'Repeat the call until none is left.'),
+      );
+    }
+
     const refused = new Set(failed.map((f) => `${f.request}/${f.storage}`));
-    const stillThere = (await listRequestRefs(client, target!, targetType, 200)).filter(
+    const stillThere = (await listRequestRefs(client, target!, targetType, MAX_ALL_REQUESTS)).filter(
       (r) => !refused.has(`${r.tsn}/${r.storage}`),
     );
     if (stillThere.length > 0) {

@@ -106,6 +106,7 @@ import {
 } from './tools/request_monitor.js';
 import {
   bwSetAdsoPlanningMode,
+  bwDeleteAdsoDataAll,
   bwDeleteAdsoDataSelective,
   type PlanningMode,
   type SelectiveDeletionCondition,
@@ -2649,7 +2650,9 @@ const TOOL_DEFINITIONS = [
         'activation request is rolled back instead — a rollback also undoes every later ' +
         'activation and removes the load request underneath it. ' +
         'Use all_requests=true with target to clear a provider completely, which is the ' +
-        'regular case before an extraction-mode change. ' +
+        'regular case before an extraction-mode change. One call handles the latest 200 ' +
+        'requests at most and says so when more may be left; to empty an aDSO use ' +
+        'bw_delete_adso_data_all, which has no such limit. ' +
         'Asynchronous: a successful call starts the deletion; confirm with bw_list_requests. ' +
         'Returns which requests were rolled back and which were deleted.',
       inputSchema: {
@@ -2684,7 +2687,8 @@ const TOOL_DEFINITIONS = [
             type: 'boolean',
             description:
               'Delete every request of target in one run (default false): roll back the ' +
-              'activations, then delete what is left in the inbound queue.',
+              'activations, then delete what is left in the inbound queue. At most 200 ' +
+              'requests per call.',
           },
         },
         required: [],
@@ -2715,6 +2719,44 @@ const TOOL_DEFINITIONS = [
       },
     },
     {
+      name: 'bw_delete_adso_data_all',
+      description:
+        'Empty an aDSO completely: all rows of the inbound table, the active table and the ' +
+        'change log, and all its requests, in one run and for any number of requests ("delete ' +
+        'data from all tables" in the BW cockpit). ' +
+        'Without confirm=true it deletes nothing and returns a preview: the requests per ' +
+        'storage and the rows per table. Show the preview to the user before confirming; the ' +
+        'deletion cannot be undone. ' +
+        'Use it before a change that needs an empty aDSO, such as a key change. An aDSO in ' +
+        'planning mode has to be switched to loading first (bw_set_adso_planning_mode). For records by ' +
+        'condition use bw_delete_adso_data_selective, for single load requests ' +
+        'bw_delete_request. ' +
+        'Waits for the background job of BW, which takes a minute even for little data and ' +
+        'longer with thousands of requests, then reads back and reports whether anything is ' +
+        'left. If the call is cut off, the deletion goes on in BW and may not even have ' +
+        'started: wait two minutes and call again without confirm before repeating it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          adso_name: {
+            type: 'string',
+            description: 'Technical name of the aDSO (e.g. "OBJECT_NAME").',
+          },
+          confirm: {
+            type: 'boolean',
+            description: 'true deletes; otherwise only a preview is returned (default false).',
+          },
+          delete_archive: {
+            type: 'boolean',
+            description:
+              'Also delete the data the aDSO has archived with a data archiving process ' +
+              '(default false). Data in the cold tier of the aDSO is deleted either way.',
+          },
+        },
+        required: ['adso_name'],
+      },
+    },
+    {
       name: 'bw_delete_adso_data_selective',
       description:
         'Selectively delete records from an aDSO by conditions on its ' +
@@ -2725,7 +2767,7 @@ const TOOL_DEFINITIONS = [
         'BW decides by aDSO type which tables the deletion covers (for a standard aDSO the ' +
         'active table only, for other types also the inbound table); the change log is not ' +
         'touched, and the requests stay in the request management. To remove whole load ' +
-        'requests, use bw_delete_request instead. ' +
+        'requests, use bw_delete_request instead; to empty the aDSO, bw_delete_adso_data_all. ' +
         'Returns the record count summed over all affected tables, with the BW messages that ' +
         'name each table and its count.',
       inputSchema: {
@@ -9727,6 +9769,13 @@ async function handleToolCall(
           args?.adso_name as string,
           args?.mode as PlanningMode,
         );
+        break;
+
+      case 'bw_delete_adso_data_all':
+        text = await bwDeleteAdsoDataAll(args?.adso_name as string, {
+          confirm: args?.confirm as boolean | undefined,
+          deleteArchive: args?.delete_archive as boolean | undefined,
+        });
         break;
 
       case 'bw_delete_adso_data_selective':

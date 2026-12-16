@@ -237,7 +237,7 @@ src/
 └── tools/
     ├── activation.ts     # bw_activate, bw_check, bw_unlock
     ├── adso.ts           # bw_get_adso, bw_create_adso, bw_update_adso
-    ├── adso_data.ts      # bw_set_adso_planning_mode, bw_delete_adso_data_selective — BW/4HANA
+    ├── adso_data.ts      # bw_set_adso_planning_mode, bw_delete_adso_data_all, bw_delete_adso_data_selective — BW/4HANA
     │                     # manage API for the runtime state and the data of an aDSO
     ├── adso_structure.ts # update_structure of bw_update_adso — indexes, hash key, field groups,
     │                     # plain-field changes and the rules that carry existing data; no I/O
@@ -575,7 +575,8 @@ server's own to end, so the logoff is skipped there.
 | Activate loaded data (DSO request activation) | `POST /sap/bc/http/sap/bw4/v1/manage/requests/{tsn}/{storage}/activate` |
 | aDSO runtime state (planning mode) | `GET /sap/bc/http/sap/bw4/v1/manage/datastores/{adso}` |
 | Switch an aDSO between planning and loading | `POST /sap/bc/http/sap/bw4/v1/manage/datastores/{adso}/switchplanningmode` |
-| Selective deletion of aDSO data (simulate or delete) | `POST /sap/bc/http/sap/bw4/v1/manage/datastores/{adso}/deletedata` |
+| Selective deletion of aDSO data (simulate or delete) | `POST /sap/bc/http/sap/bw4/v1/manage/datastores/{adso}/deletedata` with `operation` 2 |
+| Empty an aDSO (all tables and requests) | `POST /sap/bc/http/sap/bw4/v1/manage/datastores/{adso}/deletedata` with `operation` 1 |
 | Status domain texts | `GET /sap/bc/http/sap/bw4/v1/system/domains/{domain}/texts` |
 
 ### Repository & Search Endpoints

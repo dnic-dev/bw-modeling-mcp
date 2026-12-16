@@ -1,4 +1,5 @@
 import { BwClient, createClientFromEnv } from '../bw-client.js';
+import { queryTable, sqlLiteral } from './metadata_sql.js';
 
 // The manage datastore endpoints answer HTTP 415 to Accept: application/json; they
 // serve a vendor type and need the wildcard.
@@ -20,6 +21,8 @@ interface DatastoreInfo {
   description?: string;
   planningMode?: boolean;
   writeChangelog?: boolean;
+  temperatureSchema?: string;
+  tables?: Record<string, string>;
   fields?: DatastoreField[];
 }
 
@@ -169,8 +172,8 @@ export async function bwDeleteAdsoDataSelective(
 ): Promise<string> {
   if (!Array.isArray(conditions) || conditions.length === 0) {
     throw new Error(
-      'conditions must contain at least one condition. Deleting all data is not done ' +
-      'through this tool.',
+      'conditions must contain at least one condition. To empty the aDSO completely use ' +
+      'bw_delete_adso_data_all.',
     );
   }
   const simulate = options.simulate ?? true;
@@ -266,5 +269,204 @@ export async function bwDeleteAdsoDataSelective(
         ? 'Simulation only, nothing was deleted. Run again with simulate=false to delete these records. '
         : 'The records were deleted. ') +
       'BW picks the tables by aDSO type; records is the sum over the tables named in the messages.',
+  });
+}
+
+interface StorageCount {
+  storage: string;
+  requests: number;
+  records: number;
+}
+
+interface AdsoContent {
+  /** Requests per storage that are not deleted; undefined when the tables could not be read. */
+  requests?: StorageCount[];
+  /** Rows per database table; null where a table could not be counted. */
+  tables: Record<string, number | null>;
+  /** Requests a load, an activation or a deletion is working on. */
+  inProcess: number;
+  /** Requests left in status "deleting", by a running or an interrupted deletion. */
+  deleting: number;
+  /** Whether the manage API lists a request, and why the counts are missing. */
+  hasRequests?: boolean;
+  countError?: string;
+}
+
+/**
+ * Requests and rows an aDSO holds, counted in the database.
+ *
+ * The request list of the manage API is no alternative: it enriches every row, about half a
+ * second each (verified on BW/4HANA), which is minutes for the number of requests that makes
+ * emptying an aDSO worthwhile. It is only asked, for a single row, when the ADT data preview
+ * does not answer, for lack of authorization above all.
+ * A request in status "M" (moved) has been activated and is counted by its activation request.
+ */
+async function readContent(adsoName: string, info: DatastoreInfo): Promise<AdsoContent> {
+  const client = createClientFromEnv();
+  const content: AdsoContent = { tables: {}, inProcess: 0, deleting: 0 };
+  const name = adsoName.toUpperCase();
+
+  try {
+    // One line per clause: the service cuts a line at 255 characters.
+    const rows = await queryTable(
+      client,
+      `SELECT storage, request_status, request_is_in_process, COUNT(*) AS n, SUM( records ) AS rec\n` +
+      `FROM rspmrequest WHERE tlogo = 'ADSO' AND datatarget = '${sqlLiteral(name)}'\n` +
+      `AND request_status <> 'D' AND request_status <> 'M'\n` +
+      `GROUP BY storage, request_status, request_is_in_process`,
+    );
+    const byStorage = new Map<string, StorageCount>();
+    for (const row of rows) {
+      const n = Number(row['N']);
+      const entry = byStorage.get(row['STORAGE']) ?? { storage: row['STORAGE'], requests: 0, records: 0 };
+      entry.requests += n;
+      entry.records += Number(row['REC']);
+      byStorage.set(row['STORAGE'], entry);
+      if (row['REQUEST_STATUS'] === 'X') content.deleting += n;
+      else if (row['REQUEST_IS_IN_PROCESS'] === 'Y') content.inProcess += n;
+    }
+    content.requests = [...byStorage.values()].sort((a, b) => a.storage.localeCompare(b.storage));
+  } catch (err) {
+    content.countError = (err as Error).message.slice(0, 300);
+    const res = await client.rawGet(
+      `/sap/bc/http/sap/bw4/v1/manage/requests?tlogo=adso` +
+      `&datatarget=${encodeURIComponent(adsoName.toLowerCase())}&storage=AQ,AX,AT` +
+      `&latestrequests=1&top=1&status=N,GG,GR,YG,RR,YR,RG,U,Y,X`,
+      JSON_HEADERS,
+    );
+    content.hasRequests = (JSON.parse(res.body) as unknown[]).length > 0;
+    return content;
+  }
+
+  for (const table of Object.values(info.tables ?? {})) {
+    if (!/^[A-Z0-9_/]+$/i.test(table)) continue;
+    try {
+      const rows = await queryTable(client, `SELECT COUNT(*) AS n FROM ${table}`);
+      content.tables[table] = Number(rows[0]?.['N'] ?? 0);
+    } catch {
+      content.tables[table] = null;
+    }
+  }
+  return content;
+}
+
+function describeContent(content: AdsoContent): Record<string, unknown> {
+  if (!content.requests) {
+    return {
+      has_requests: content.hasRequests,
+      counts_unavailable: content.countError,
+    };
+  }
+  return {
+    requests: content.requests,
+    rows_per_table: content.tables,
+    ...(content.inProcess > 0 ? { requests_in_process: content.inProcess } : {}),
+    ...(content.deleting > 0 ? { requests_being_deleted: content.deleting } : {}),
+  };
+}
+
+function isEmptied(content: AdsoContent): boolean {
+  if (!content.requests) return content.hasRequests === false;
+  return content.requests.length === 0 && Object.values(content.tables).every((n) => !n);
+}
+
+/**
+ * bw_delete_adso_data_all — empty an aDSO: every table and every request, the cockpit's "delete
+ * data from all tables". Without confirm it only reports what would go.
+ *
+ * POST .../manage/datastores/{adso}/deletedata with operation 1. The backend schedules a
+ * background job and answers when it has finished, so the call takes as long as the deletion and
+ * the job goes on when the connection does not last that long. It starts about a minute after the
+ * request, whatever the aDSO holds (verified on BW/4HANA). An aDSO that stores data in a
+ * cold tier loses that data with or without deleteArchive; the flag only adds the archive of a
+ * data archiving process.
+ */
+export async function bwDeleteAdsoDataAll(
+  adsoName: string,
+  options: { confirm?: boolean; deleteArchive?: boolean } = {},
+): Promise<string> {
+  const name = adsoName.toUpperCase();
+  const deleteArchive = options.deleteArchive ?? false;
+  const client = createClientFromEnv();
+  const info = await readDatastore(client, adsoName);
+  const before = await readContent(adsoName, info);
+  const cold = /C/.test(info.temperatureSchema ?? '');
+  const coldNote = cold
+    ? ' This aDSO has a cold data tier; BW deletes the data in it as well.'
+    : '';
+
+  const planningNote =
+    `${name} is in planning mode, where BW refuses the deletion. Switch it to loading with ` +
+    `bw_set_adso_planning_mode first, and back to planning afterwards.`;
+
+  if (options.confirm !== true) {
+    return JSON.stringify({
+      success: true,
+      adso: name,
+      mode: 'preview',
+      content: describeContent(before),
+      delete_archive: deleteArchive,
+      note:
+        'Preview only, nothing was deleted. With confirm=true all data of the aDSO and all its ' +
+        'requests are deleted, which cannot be undone.' + coldNote +
+        (info.planningMode ? ` ${planningNote}` : '') +
+        (before.deleting > 0
+          ? ' Requests in deletion come from a deletion that is running or was interrupted: ' +
+            'preview again after a while, and confirm only if their number no longer changes.'
+          : '') +
+        (before.inProcess > 0 ? ' Requests are in process; wait until they have finished.' : ''),
+    });
+  }
+
+  // BW itself reports an active streaming process here, which the open planning request is.
+  if (info.planningMode) throw new Error(`Nothing was deleted. ${planningNote}`);
+
+  let res: ManageResponse;
+  try {
+    res = await postManage(client, `${datastoreUrl(adsoName)}/deletedata`, { operation: 1, deleteArchive });
+  } catch (err) {
+    const message = (err as Error).message;
+    // BW answered and refused: nothing is running.
+    if (/^BW refused/.test(message) || /HTTP 4\d\d/.test(message)) throw err;
+    throw new Error(
+      `The connection ended before BW reported the result of emptying ${name}: ${message}\n` +
+      `BW deletes in a background job that goes on without the connection and can take about a ` +
+      `minute to start; until then the content looks unchanged. Do not repeat the deletion yet: ` +
+      `wait at least two minutes, then call bw_delete_adso_data_all without confirm to see what ` +
+      `is left.`,
+    );
+  }
+
+  let after: AdsoContent;
+  try {
+    after = await readContent(adsoName, info);
+  } catch (err) {
+    return JSON.stringify({
+      success: true,
+      adso: name,
+      mode: 'deletion',
+      deleted: describeContent(before),
+      messages: formatMessages(res.messages),
+      note:
+        `BW reported the deletion as finished, but reading the aDSO back failed: ` +
+        `${(err as Error).message}. Call again without confirm to check that it is empty.`,
+    });
+  }
+
+  const empty = isEmptied(after);
+  return JSON.stringify({
+    success: empty,
+    adso: name,
+    mode: 'deletion',
+    deleted: describeContent(before),
+    ...(empty ? {} : { remaining: describeContent(after) }),
+    delete_archive: deleteArchive,
+    messages: formatMessages(res.messages),
+    note: empty
+      ? (after.requests
+          ? `${name} is empty: no rows and no requests are left.`
+          : `No requests are left in ${name}; the rows could not be counted.`) + coldNote
+      : 'BW reported the deletion as finished, but the aDSO is not empty. Something may have ' +
+        'loaded into it in the meantime; check with bw_list_requests.',
   });
 }
