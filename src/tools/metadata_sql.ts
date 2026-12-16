@@ -145,6 +145,42 @@ async function runStatement(client: BwClient, sql: string, maxRows: number): Pro
 /** Text tables key texts by the one-letter SAP language; the client is configured in ISO. */
 export const SAP_LANGUAGE: Record<string, string> = { DE: 'D', EN: 'E', FR: 'F', ES: 'S', IT: 'I', NL: 'N', PT: 'P' };
 
+/**
+ * The text of the connection's logon language (BW_LANGUAGE, from .destination.properties).
+ * Only when no text exists in that language does it fall back to English, then to any other.
+ * `langColumn` is LANGU in most text tables, SPRAS in some.
+ */
+export function pickText(
+  rows: Row[],
+  client: { language?: string },
+  column = 'TXTLG',
+  langColumn = 'LANGU',
+): string | undefined {
+  const logon = SAP_LANGUAGE[(client.language ?? '').toUpperCase()];
+  const withText = rows.filter((r) => (r[column] ?? '').trim());
+  const hit =
+    [logon, 'E'].filter(Boolean).map((l) => withText.find((r) => r[langColumn] === l)).find(Boolean) ?? withText[0];
+  return hit?.[column]?.trim();
+}
+
+/** pickText for each object of a batch of text rows, keyed by the `key` column. */
+export function pickTexts(
+  rows: Row[],
+  key: string,
+  client: { language?: string },
+  column = 'TXTLG',
+  langColumn = 'LANGU',
+): Map<string, string> {
+  const byKey = new Map<string, Row[]>();
+  for (const r of rows) byKey.set(r[key], [...(byKey.get(r[key]) ?? []), r]);
+  const texts = new Map<string, string>();
+  for (const [k, group] of byKey) {
+    const text = pickText(group, client, column, langColumn);
+    if (text) texts.set(k, text);
+  }
+  return texts;
+}
+
 /** Tables store `/NAMESPACE/FIELD`; the REST API and the frontend render `$NAMESPACE$FIELD`. */
 export function toDisplayName(field: string): string {
   const m = field.match(/^\/([^/]+)\/(.+)$/);
