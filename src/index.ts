@@ -3388,8 +3388,9 @@ const TOOL_DEFINITIONS = [
         'Create a new BW Query (TLOGO ELEM) on an InfoProvider, in package $TMP unless package names another. ' +
         'Without copy_from the query is created empty and consistent (no rows, columns, or key figures yet). ' +
         'With copy_from the new query is created as a full copy of an existing query (layout, filter, ' +
-        'variables, key figures); the description parameter still applies to the copy, and infoprovider ' +
-        'may be omitted (it is derived from the source query). ' +
+        'variables, key figures); the description parameter still applies to the copy. A copy is always created ' +
+        'on the InfoProvider of the source query: infoprovider may be omitted, and another one is refused ' +
+        'before anything is created. The infoprovider in the result is read back from the created query. ' +
         'A copy takes over the texts of one language: when the logon language lacks element texts that the ' +
         'master language of the source has, the copy runs in the master language (copy_language, text_notes), ' +
         'and it is refused when each of the two languages lacks texts the other has.',
@@ -3404,7 +3405,7 @@ const TOOL_DEFINITIONS = [
             type: 'string',
             description:
               'Technical name of the InfoProvider the query is built on (e.g. "PROVIDER_NAME"). ' +
-              'Required unless copy_from is given, in which case it defaults to the source query\'s provider.',
+              'Required unless copy_from is given, in which case it is the source query\'s provider and no other is accepted.',
           },
           description: {
             type: 'string',

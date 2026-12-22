@@ -1883,10 +1883,18 @@ export interface CreateQueryArgs {
   transport?: string;
 }
 
+/** InfoProvider a query document is defined on, or undefined when the document names none. */
+export function queryProvider(doc: string): string | undefined {
+  const mainOpen = doc.match(/<Qry:mainComponent\b[^>]*>/)?.[0] ?? '';
+  return mainOpen.match(/\bproviderName="([^"]+)"/)?.[1]?.toUpperCase();
+}
+
 /**
  * bw_create_query — create a new, consistent BW Query (TLOGO ELEM) on an
  * InfoProvider, in package $TMP unless another is given. With copy_from, the new query is created as a full
- * copy of an existing query (the server copies the entire source content).
+ * copy of an existing query (the server copies the entire source content). The server takes the
+ * InfoProvider of a copy from the source and ignores the one in the request, so a copy onto
+ * another InfoProvider is refused before anything is created.
  *
  * Wire protocol per payloads/query_create.md (and payloads/query_copy.md for the
  * copy variant):
@@ -1895,7 +1903,7 @@ export interface CreateQueryArgs {
  * 3. POST comp/enq action=lock → lockHandle (activity_context CREA)
  * 4. POST query/{name}/a       → create (fresh client, session isolation);
  *                                copy adds copyFromObjectName={SOURCE_UPPER}
- * 5. GET query/{name}/a        → verify persistence
+ * 5. GET query/{name}/a        → verify persistence and read back the InfoProvider
  * 6. POST comp/enq action=unlock
  */
 export async function bwCreateQuery(
@@ -1913,8 +1921,7 @@ export async function bwCreateQuery(
     throw new Error('transport is only meaningful together with a transportable package.');
   }
 
-  // Resolve the InfoProvider. When copying, validate the source and — if no
-  // infoprovider was given — derive it from the source query's providerName.
+  // Resolve the InfoProvider. A copy stays on the InfoProvider of its source.
   let iprovUpper: string;
   let sourceRead: SaveRead | undefined;
   if (copyFromLower) {
@@ -1927,19 +1934,24 @@ export async function bwCreateQuery(
     // The backend copies the texts of the session language only, so the copy runs in the
     // language readForSave picks for the source.
     sourceRead = await readForSave(`/sap/bw/modeling/query/${bwSeg(copyFromLower)}/a`, queryAccept(), copyFromLower, 'copy');
-    if (args.infoprovider) {
-      iprovUpper = args.infoprovider.toUpperCase();
-    } else {
-      const mainOpen = sourceRead.body.match(/<Qry:mainComponent\b[^>]*>/)?.[0] ?? '';
-      const prov = mainOpen.match(/\bproviderName="([^"]+)"/)?.[1];
-      if (!prov) {
-        throw new Error(
-          `Could not derive the InfoProvider from source query '${copyFromUpper}' ` +
-          `(no providerName on its mainComponent).`
-        );
-      }
-      iprovUpper = prov.toUpperCase();
+    const sourceProvider = queryProvider(sourceRead.body);
+    if (!sourceProvider) {
+      throw new Error(
+        `Could not derive the InfoProvider from source query '${copyFromUpper}' ` +
+        `(no providerName on its mainComponent).`
+      );
     }
+    const requested = args.infoprovider?.trim().toUpperCase();
+    if (requested && requested !== sourceProvider) {
+      throw new Error(
+        `Query '${copyFromUpper}' is defined on InfoProvider '${sourceProvider}' and cannot be copied to ` +
+        `'${requested}': BW creates a copy on the InfoProvider of its source. Nothing was created. ` +
+        `Omit infoprovider to copy the query on '${sourceProvider}', or create '${nameUpper}' on '${requested}' ` +
+        `without copy_from and build it with bw_update_query_layout, bw_update_query_filter and ` +
+        `bw_update_query_key_figures.`
+      );
+    }
+    iprovUpper = sourceProvider;
   } else {
     if (!args.infoprovider) {
       throw new Error('infoprovider is required when copy_from is not set.');
@@ -2064,7 +2076,11 @@ export async function bwCreateQuery(
     while ((entryMatch = entryRegex.exec(createResponse.body)) !== null) {
       const entry = entryMatch[1];
       const messageType = entry.match(/messageType="([^"]*)"/)?.[1] ?? '';
-      const title = entry.match(/<atom:title>([\s\S]*?)<\/atom:title>/)?.[1]?.trim() ?? '';
+      let title = entry.match(/<atom:title>([\s\S]*?)<\/atom:title>/)?.[1]?.trim() ?? '';
+      // The server checks the copy but fills the name of the source into the "is consistent" message.
+      if (copyFromUpper && messageType === 'Information') {
+        title = title.split(/(\s+)/).map((word) => (word === copyFromUpper ? nameUpper : word)).join('');
+      }
       if (title) checkMessages.push(title);
       if (messageType === 'Error') errorTitles.push(title || '(no title)');
     }
@@ -2073,12 +2089,23 @@ export async function bwCreateQuery(
     }
 
     // Step 7: Verify persistence with a GET (same Accept header as bwGetQuery).
+    let actualProvider: string | undefined;
     try {
-      await client.get(`/sap/bw/modeling/query/${bwSeg(nameLower)}/a`, queryAccept());
+      const created = await client.get(`/sap/bw/modeling/query/${bwSeg(nameLower)}/a`, queryAccept());
+      actualProvider = queryProvider(created.body);
     } catch (verifyErr) {
       throw new Error(
         `Query '${nameUpper}' was not persisted after creation ` +
         `(GET /sap/bw/modeling/query/${nameLower}/a failed): ${verifyErr}`
+      );
+    }
+    if (actualProvider !== iprovUpper) {
+      throw new Error(
+        `Query '${nameUpper}' was created, but ` +
+        (actualProvider
+          ? `on InfoProvider '${actualProvider}' instead of '${iprovUpper}'.`
+          : `the InfoProvider it is defined on could not be read back (expected '${iprovUpper}').`) +
+        ` The query exists; check it with bw_get_query and delete it with bw_delete if it is not wanted.`
       );
     }
 
@@ -2096,7 +2123,7 @@ export async function bwCreateQuery(
     return JSON.stringify({
       success: true,
       query_name: nameUpper,
-      infoprovider: iprovUpper,
+      infoprovider: actualProvider,
       infoprovider_tlogo: infoproviderTlogo,
       infoarea,
       elemuid,
@@ -2110,9 +2137,9 @@ export async function bwCreateQuery(
       check_messages: checkMessages,
       ...(textNotes.length ? { text_notes: textNotes } : {}),
       message: copyFromUpper
-        ? `Query '${nameUpper}' created as a copy of '${copyFromUpper}' on InfoProvider '${iprovUpper}' ` +
+        ? `Query '${nameUpper}' created as a copy of '${copyFromUpper}' on InfoProvider '${actualProvider}' ` +
           `in package ${pkg}, including the full source content (layout, filter, variables, key figures).`
-        : `Query '${nameUpper}' created empty and consistent on InfoProvider '${iprovUpper}' ` +
+        : `Query '${nameUpper}' created empty and consistent on InfoProvider '${actualProvider}' ` +
           `in package ${pkg}. It has no rows, columns, or key figures yet.`,
     });
   } catch (err) {
