@@ -350,6 +350,9 @@ src/
     │                         # (create/update support ADSOACT and ADSOREM inline variants;
     │                         # ABAP and PLSWITCHL/PLSWITCHP are added in place)
     ├── processvariant.ts # bw_get_process_variant — generic variant detail reader for all 93 process types
+    ├── program_variant.ts # bw_get_program_variant — values of an ABAP report variant, decoded from the
+    │                      # compressed data clusters in VARI (values and catalogue) through DataPreview;
+    │                      # also feeds the program steps of both process chain readers
     ├── push.ts           # bw_push_data, bw_get_push_schema
     ├── query.ts          # bw_get_query — full query definition parser (variables, layout, CKFs, RKFs, exceptions);
     │                     # bw_create_query — create empty or as a full copy (copy_from)

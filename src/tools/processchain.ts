@@ -1,4 +1,5 @@
 import { BwClient, bw4Seg, bwSeg, stripInfoAreaSentinel } from '../bw-client.js';
+import { programVariantLines } from './program_variant.js';
 
 const ACCEPT = 'application/vnd.sap.bw4.modeling.processchain-v1_0_0+json';
 
@@ -154,10 +155,28 @@ export async function bwGetProcessChain(
     }
   }
 
-  return renderText(parsed, variantDetailMap);
+  // The report variant of a program step holds the selection the program runs with — for a
+  // deletion program, what it deletes. Its values live in the ABAP variant tables, not in the
+  // chain model, so they are read from there.
+  const programValues: Record<string, string[]> = {};
+  if (format === 'text' && includeVariantDetails) {
+    for (const v of parsed.aInlineVariant ?? []) {
+      const program = v.oDetail?.PROGRAM?.[0]?.key;
+      const reportVariant = v.oDetail?.VARIANT?.[0]?.key;
+      if (v.sProcessVariant && program && reportVariant) {
+        programValues[v.sProcessVariant] = await programVariantLines(client, program, reportVariant, '        ');
+      }
+    }
+  }
+
+  return renderText(parsed, variantDetailMap, programValues);
 }
 
-function renderText(pc: ProcessChain, variantDetailMap: Record<string, string> = {}): string {
+function renderText(
+  pc: ProcessChain,
+  variantDetailMap: Record<string, string> = {},
+  programValues: Record<string, string[]> = {},
+): string {
   const lines: string[] = [];
   const header = pc.oHeader ?? {};
   const sched = header.oSchedulingAttributes ?? {};
@@ -289,6 +308,11 @@ function renderText(pc: ProcessChain, variantDetailMap: Record<string, string> =
         // The report variant carries the step's selection — an update that replaces the
         // step model must re-specify it, so it has to be visible here.
         lines.push(`      Report Variant: ${detail.VARIANT?.[0]?.key || '(none)'}`);
+        const values = programValues[v.sProcessVariant ?? ''];
+        if (values) {
+          lines.push('      Variant Values:');
+          lines.push(...values);
+        }
         lines.push(`      Call: ${detail.X_SYNCHRON ? 'synchronous' : 'asynchronous'} / ${detail.X_LOCAL ? 'local' : 'remote'}`);
       }
       if (detail.DATASTORES && detail.DATASTORES.length >= 1) {

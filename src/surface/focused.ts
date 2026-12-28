@@ -92,6 +92,7 @@ export const FOCUSED_TOOLS: FocusedToolSpec[] = [
       read('dest', 'bw_get_open_hub', 'open_hub_name'),
       read('rspc', 'bw_get_process_chain', 'chain_name'),
       read('process_variant', 'bw_get_process_variant', 'variant_name'),
+      read('program_variant', 'bw_get_program_variant', 'program'),
       read('alvl', 'bw_get_aggregation_level', 'aggregation_level_name'),
       read('plse', 'bw_get_planning_function', 'planning_function_name'),
       read('plsq', 'bw_get_planning_sequence', 'planning_sequence_name'),

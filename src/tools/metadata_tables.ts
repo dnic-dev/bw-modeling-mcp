@@ -24,6 +24,7 @@ import {
 import { readChainLog } from './metadata_chainlog.js';
 import { readAnalysisProcess } from './metadata_apd.js';
 import { readInfoPackage } from './metadata_infopackage.js';
+import { programVariantLines } from './program_variant.js';
 
 /**
  * Read BW object definitions straight from their metadata tables, through the ADT
@@ -1150,6 +1151,18 @@ async function readProcessChain(client: BwClient, chainName: string): Promise<st
     }
   }
 
+  // The report variant of a program step holds what the program runs with; its values are
+  // in the ABAP variant tables, not in RSPCVARIANT.
+  const programValues = new Map<string, string[]>();
+  for (const [key, rows] of params) {
+    if (!key.startsWith('ABAP|')) continue;
+    const program = rows.find((r) => r.FNAM === 'PROGRAM')?.LOW?.trim();
+    const reportVariant = rows.find((r) => r.FNAM === 'VARIANT')?.LOW?.trim();
+    if (program && reportVariant) {
+      programValues.set(key, await programVariantLines(client, program, reportVariant, '        '));
+    }
+  }
+
   // ── Render ───────────────────────────────────────────────────────────────
   const out: string[] = [];
   out.push(`Process Chain: ${head?.CHAIN_ID ?? chainName.toUpperCase()}`);
@@ -1183,6 +1196,11 @@ async function readProcessChain(client: BwClient, chainName: string): Promise<st
     if (values.length > 0) {
       const rendered = values.map((r) => `${r.FNAM} = ${renderVariantValue(r)}`).join(', ');
       out.push(`      Variant:  ${rendered}`);
+    }
+    const reportValues = programValues.get(key);
+    if (reportValues) {
+      out.push('      Report variant values:');
+      out.push(...reportValues);
     }
   }
 

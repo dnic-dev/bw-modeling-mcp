@@ -97,6 +97,7 @@ import { bwGetRoles, bwGetQueryRoles, bwSetQueryRoles, bwGetRoleQueries } from '
 import { bwGetKeyFigureFolders, bwUpdateKeyFigureFolders, type UpdateKeyFigureFoldersArgs } from './tools/component_folders.js';
 import { bwGetProcessChain } from './tools/processchain.js';
 import { bwGetProcessVariant } from './tools/processvariant.js';
+import { bwGetProgramVariant } from './tools/program_variant.js';
 import {
   bwListRequests,
   bwGetRequest,
@@ -2472,7 +2473,8 @@ const TOOL_DEFINITIONS = [
         'step dependencies (edges) with branch conditions for DECISION nodes, ' +
         'and inline variant details. ' +
         'By default (include_variant_details=true), automatically fetches and embeds the full ' +
-        'variant configuration for each step that has detail available. ' +
+        'variant configuration for each step that has detail available, and for a program step with a report variant ' +
+        'the values stored in that variant (as bw_get_program_variant reads them). ' +
         'Steps without variant detail (DTP_LOAD, OR, AND, EXOR, CHAIN) are shown without extra detail — ' +
         'for DTP_LOAD use bw_get_dtp, for CHAIN use bw_get_process_chain recursively. ' +
         'Set include_variant_details=false for a faster structural overview without variant detail. ' +
@@ -2524,6 +2526,37 @@ const TOOL_DEFINITIONS = [
           },
         },
         required: ['process_type', 'variant_name'],
+      },
+    },
+    {
+      name: 'bw_get_program_variant',
+      description:
+        'Read the values stored in an ABAP report variant (SE38 selection variant) — what a program step of a process chain actually runs with, ' +
+        'for example which object a deletion program empties and with which selection. ' +
+        'Returns every parameter with its value and every select-option with SIGN, OPTION, LOW and HIGH; ' +
+        'fields that take their value from a selection variable at runtime (a TVARVC variable with its current value, or a dynamic date calculation with its offsets) are marked, ' +
+        'as are protected and hidden fields. Empty fields are listed by name only. ' +
+        'Omit report_variant to list the variants of the program. System variants (CUS&..., SAP&...) are read from client 000. ' +
+        'Read-only, through the ADT DataPreview service; works on BW/4HANA and on classic BW. ' +
+        'A variant stored in a format this reader does not know is reported as unreadable instead of being shown with wrong values.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          program: {
+            type: 'string',
+            description: 'ABAP program / report name (e.g. "REPORT_NAME"). Case-insensitive.',
+          },
+          report_variant: {
+            type: 'string',
+            description: 'Variant name (e.g. "VARIANT_NAME"). Omit to list the variants of the program.',
+          },
+          format: {
+            type: 'string',
+            enum: ['text', 'raw'],
+            description: '"text" (default): readable summary, at most 50 rows per select-option. "raw": the decoded variant as JSON, every row.',
+          },
+        },
+        required: ['program'],
       },
     },
     {
@@ -9781,6 +9814,15 @@ async function handleToolCall(
           client,
           args?.process_type as string,
           args?.variant_name as string,
+          args?.format as 'text' | 'raw' | undefined ?? 'text',
+        );
+        break;
+
+      case 'bw_get_program_variant':
+        text = await bwGetProgramVariant(
+          client,
+          args?.program as string,
+          args?.report_variant as string | undefined,
           args?.format as 'text' | 'raw' | undefined ?? 'text',
         );
         break;
