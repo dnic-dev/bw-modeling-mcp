@@ -16,6 +16,7 @@
 
 ### Improved
 
+- **Dependency advisories** — `axios`, `hono` and `node-forge` are updated within their version ranges; `npm audit` reports no open advisory.
 - **The request limit of `bw_delete_request` is visible** — with `all_requests` one call handles at most 200 requests. The description says so, and the answer does when the limit was reached and older requests may be left.
 
 ### Fixed
