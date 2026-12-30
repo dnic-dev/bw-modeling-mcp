@@ -106,22 +106,48 @@ const UNINDEXED_ROUTE: Record<string, string> = {
 };
 
 /**
+ * One end of the change period as the search service takes it. A bare date covers its whole
+ * day, and a time without an offset is UTC rather than the time zone of this process.
+ */
+export function searchTimestamp(value: string, field: string, end: boolean): string {
+  const v = value.trim();
+  const m = v.match(/^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:\d{2})?)?$/i);
+  const day = m ? new Date(`${m[1]}T00:00:00Z`) : undefined;
+  const at = m ? new Date(m[2] ? `${m[1]}T${m[2]}${m[3] ?? 'Z'}` : `${m[1]}T${end ? '23:59:59' : '00:00:00'}Z`) : undefined;
+  // Date rolls 31 February over into March, so the day is compared with what was given.
+  if (!m || !day || !at || Number.isNaN(at.getTime()) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== m[1]) {
+    throw new Error(`${field} is not a valid date or timestamp (ISO, e.g. "2026-01-31" or "2026-01-31T08:00:00Z"): "${value}".`);
+  }
+  return `${at.toISOString().slice(0, 19)}Z`;
+}
+
+/**
  * bw_search — search BW objects by name/description, optionally filtered by type.
  *
  * Uses: GET /sap/bw/modeling/repo/is/bwsearch
  * Parameters:
  *   searchTerm  — supports wildcards (e.g. "NJ_*")
  *   objectType  — optional: ADSO, TRFN, DTPA, IOBJ, etc. (empty = all types)
+ *   changedOnFrom / changedOnTo — optional period of the last change, UTC
  *
  * Returns a formatted list of matching objects.
  */
 export async function bwSearch(
   client: BwClient,
   searchTerm: string,
-  objectType?: string
+  objectType?: string,
+  changed: { from?: string; to?: string } = {},
+  platform?: Platform,
 ): Promise<string> {
   const type = objectType?.trim().toUpperCase() ?? '';
-  const header = `BW Search: "${searchTerm}"` + (type ? ` (type: ${type})` : '');
+  const changedFrom = changed.from !== undefined ? searchTimestamp(changed.from, 'changed_from', false) : undefined;
+  const changedTo = changed.to !== undefined ? searchTimestamp(changed.to, 'changed_to', true) : undefined;
+  if (changedFrom && changedTo && changedFrom > changedTo) throw new Error('changed_from must lie before changed_to.');
+  const header =
+    `BW Search: "${searchTerm}"` +
+    (type ? ` (type: ${type})` : '') +
+    (changedFrom ? ` (changed from ${changedFrom})` : '') +
+    (changedTo ? ` (changed to ${changedTo})` : '');
 
   // Analysis processes are not in the search index of any release: an unfiltered search
   // never returns one, and the type filter fails with HTTP 500.
@@ -136,19 +162,31 @@ export async function bwSearch(
   }
 
   // Wide date range = no date filtering
-  const from = '1970-01-01T00%3A00%3A00Z';
-  const to = '2099-12-31T23%3A59%3A59Z';
+  const from = '1970-01-01T00:00:00Z';
+  const to = '2099-12-31T23:59:59Z';
+  const period = (field: string, start: string, end: string) =>
+    `&${field}From=${encodeURIComponent(start)}&${field}To=${encodeURIComponent(end)}`;
   const pathFor = (t: string) =>
     `/sap/bw/modeling/repo/is/bwsearch` +
     `?searchTerm=${encodeURIComponent(searchTerm)}` +
     `&searchInName=true&searchInDescription=true` +
     `&objectType=${encodeURIComponent(t)}` +
-    `&createdOnFrom=${from}&createdOnTo=${to}` +
-    `&changedOnFrom=${from}&changedOnTo=${to}`;
+    period('createdOn', from, to) +
+    period('changedOn', changedFrom ?? from, changedTo ?? to);
+
+  // Verified: BW/4HANA ignores the change period for these two types, a classic 7.5 system applies it.
+  const undatedNotes = (entries: SearchEntry[]): string[] =>
+    (changedFrom || changedTo) && platform !== 'classic' && entries.some((e) => e.objectType === 'TRFN' || e.objectType === 'DTPA')
+      ? [
+          'BW/4HANA returns transformations (TRFN) and DTPs (DTPA) whatever their change date, ' +
+            'so the ones listed here are not necessarily changed in this period.',
+        ]
+      : [];
 
   try {
     const result = await client.get(pathFor(type), 'application/atom+xml;type=feed');
-    return formatEntries(parseAtomEntries(result.body), header);
+    const entries = parseAtomEntries(result.body);
+    return formatEntries(entries, header, undatedNotes(entries));
   } catch (error) {
     if (!type || !isRejectedFilter(error)) throw error;
     let unfiltered: SearchEntry[];
@@ -162,11 +200,12 @@ export async function bwSearch(
     const notes = [
       `The search service of this system does not accept the type filter ${type}, so these ` +
         `results come from an unfiltered search, narrowed to ${type} afterwards.`,
+      ...undatedNotes(entries),
     ];
     if (entries.length === 0) {
       notes.push(
         UNINDEXED_ROUTE[type] ??
-          `No ${type} object in the unfiltered search either. That can also mean the type does not ` +
+          `No ${type} object in the unfiltered search either${changedFrom || changedTo ? ' for this period' : ''}. That can also mean the type does not ` +
             `exist on this release — bw_system_profile says which object types it has.`,
       );
     }

@@ -809,6 +809,18 @@ const TOOL_DEFINITIONS = [
             description:
               'Optional TLOGO filter to restrict results to one object type. Common values: ADSO (aDSO), ELEM (BEx/BW query), TRFN (transformation), DTPA (DTP), IOBJ (InfoObject), TRCS (InfoSource), HCPR (CompositeProvider), RSDS (DataSource), AREA (InfoArea), RSPC (process chain). Leave empty to search all types.',
           },
+          changed_from: {
+            type: 'string',
+            description:
+              'Only objects last changed on or after this date or timestamp (ISO, UTC), e.g. "2026-01-31" or "2026-01-31T08:00:00Z". ' +
+              'BW/4HANA returns transformations (TRFN) and DTPs (DTPA) whatever their change date.',
+          },
+          changed_to: {
+            type: 'string',
+            description:
+              'Only objects last changed on or before this date or timestamp (ISO, UTC); a date includes the whole day. ' +
+              'BW/4HANA returns transformations (TRFN) and DTPs (DTPA) whatever their change date.',
+          },
         },
         required: ['search_term'],
       },
@@ -9286,11 +9298,10 @@ async function handleToolCall(
   const definition = TOOL_DEFINITIONS.find((t) => t.name === name);
   const args = withoutNulls(definition, request.params.arguments);
 
-  // A write tool that ignored an argument it does not know would report a change it never made.
-  if (requiredScope(name) === 'write') {
-    const refused = undeclaredArguments(definition, args);
-    if (refused) return { content: [{ type: 'text', text: refused }], isError: true };
-  }
+  // A write tool that ignored an argument it does not know would report a change it never made,
+  // and a read tool that ignored a filter would return more than was asked for.
+  const refused = undeclaredArguments(definition, args);
+  if (refused) return { content: [{ type: 'text', text: refused }], isError: true };
 
   // The handlers trust the types the schema names, so the schema is enforced before one runs.
   const invalid = invalidArguments(definition, args);
@@ -9318,7 +9329,9 @@ async function handleToolCall(
         text = await bwSearch(
           client,
           args?.search_term as string,
-          args?.object_type as string | undefined
+          args?.object_type as string | undefined,
+          { from: args?.changed_from as string | undefined, to: args?.changed_to as string | undefined },
+          args?.changed_from || args?.changed_to ? (await ensurePlatform(client)).platform : undefined,
         );
         break;
 

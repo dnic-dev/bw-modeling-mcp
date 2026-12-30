@@ -19,7 +19,7 @@ export function undeclaredArguments(
   const unknown = Object.keys(args).filter((k) => !known.includes(k));
   if (unknown.length === 0) return undefined;
   return (
-    `${tool.name} does not take ${unknown.map((k) => `"${k}"`).join(', ')}, so nothing was changed. ` +
+    `${tool.name} does not take ${unknown.map((k) => `"${k}"`).join(', ')}, so it was not called. ` +
     `Its parameters are: ${known.join(', ')}.`
   );
 }
