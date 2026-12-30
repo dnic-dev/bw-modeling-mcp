@@ -357,9 +357,10 @@ const RKF_RESTRICTION_ITEM = {
           high_offset: { type: 'integer', description: 'Offset added to high_variable.' },
           node_type: {
             type: 'string',
-            enum: ['text', 'value'],
+            enum: ['text', 'subtree', 'value'],
             description:
-              'With hierarchy: which node is meant when the hierarchy holds a text node and a characteristic value of the same name.',
+              'With hierarchy: which node is meant when several carry the name — "text" for a text node, "subtree" for a ' +
+              'characteristic value with the nodes below it, "value" for the characteristic value alone.',
           },
         },
       },
@@ -422,8 +423,9 @@ const MEMBER_RESTRICTION_ITEM = {
       type: 'string',
       description:
         'Hierarchy of the characteristic (e.g. "HIERARCHY_NAME"). When set, each value is a ' +
-        'node of that hierarchy, restricting to the node and everything below it: a text node ' +
-        'by its name, or a characteristic value in the tree by its external or internal key. ' +
+        'node of that hierarchy: a text node by its name, or a characteristic value in the tree by its ' +
+        'external or internal key. A text node restricts to everything below it; a characteristic value ' +
+        'with nodes below it needs node_type "subtree" (with them) or "value" (the value alone). ' +
         'Intervals and exclusions are not available for nodes. Also the hierarchy node_variable selects nodes of.',
     },
     hierarchy_version: {
@@ -508,11 +510,12 @@ const MEMBER_RESTRICTION_ITEM = {
           },
           node_type: {
             type: 'string',
-            enum: ['text', 'value'],
+            enum: ['text', 'subtree', 'value'],
             description:
-              'Only with hierarchy: which node is meant when the hierarchy holds a text node and a ' +
-              'characteristic value of the same name — "text" for the text node, "value" for the ' +
-              'characteristic value in the tree. Without it such a name is refused with both listed.',
+              'Only with hierarchy: which node is meant when several carry the same name — "text" for the ' +
+              'text node, "subtree" for a characteristic value with all nodes below it, "value" for the ' +
+              'characteristic value alone. A characteristic value with nodes below it is always both of the ' +
+              'latter. Without node_type such a name is refused with the candidates listed.',
           },
           description: {
             type: 'string',
@@ -3995,10 +3998,11 @@ const TOOL_DEFINITIONS = [
                       },
                       node_type: {
                         type: 'string',
-                        enum: ['text', 'value'],
+                        enum: ['text', 'subtree', 'value'],
                         description:
-                          'With hierarchy: which node is meant when a text node and a characteristic value of ' +
-                          'the hierarchy carry the same name.',
+                          'With hierarchy: which node is meant when several carry the same name — "text" for a ' +
+                          'text node, "subtree" for a characteristic value with the nodes below it, "value" for ' +
+                          'the characteristic value alone.',
                       },
                       internal_value: {
                         type: 'string',
@@ -4397,7 +4401,7 @@ const TOOL_DEFINITIONS = [
                   description:
                     'Node renames for "switch_hierarchy", old node name to new node name, for nodes named ' +
                     'differently in the new hierarchy. Nodes not listed keep their name. A node keeps its kind ' +
-                    '(text node or characteristic value) where the new hierarchy has the name as that kind; a node ' +
+                    '(text node, characteristic value with its subtree or alone) where the new hierarchy has the name as that kind; a node ' +
                     'that changes its kind is listed in node_kind_changed of the result, with a warning.',
                 },
                 hierarchy_version: {

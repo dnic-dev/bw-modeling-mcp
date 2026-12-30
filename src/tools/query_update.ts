@@ -1221,11 +1221,14 @@ export interface FilterValue {
   high_offset?: number;
   /** Set by the hierarchy check: the node is a characteristic value, not a text node. */
   value_node?: boolean;
+  /** Set by the hierarchy check: the InfoObject a characteristic value names in toValue. */
+  node_infoobject?: string;
   /**
-   * Which node of a hierarchy is meant when a text node and a characteristic value in the tree
-   * carry the same name. Without it such a name is refused rather than guessed.
+   * Which node of a hierarchy is meant when several carry the same name: a text node, a
+   * characteristic value with the nodes below it, or the value alone. Without it such a name
+   * is refused rather than guessed.
    */
-  node_type?: 'text' | 'value';
+  node_type?: HierarchyNodeKind;
 }
 
 export interface FilterVariableRef {
@@ -2276,9 +2279,9 @@ export interface UpdateQueryKeyFiguresArgs {
   transport?: string;
 }
 
-const TEXT_NODE_TO_VALUE = `<Qry:toValue internalValue="${TEXT_NODE}">
+const nodeToValue = (infoObject: string): string => `<Qry:toValue internalValue="${escapeXml(infoObject)}">
         <Qry:type>InfoObject</Qry:type>
-        <Qry:value>${TEXT_NODE}</Qry:value>
+        <Qry:value>${escapeXml(infoObject)}</Qry:value>
       </Qry:toValue>`;
 
 /** Version and key date a hierarchy restriction reads its hierarchy in. */
@@ -2315,8 +2318,9 @@ function hierarchyRefAttrs(ref: HierarchyRef = {}): { date: string; version: str
 /**
  * Build a token restricting a structure member to a hierarchy node. Without version
  * and key date the hierarchy is read in the version and on the date the query runs
- * with. A text node names 0HIER_NODE in toValue; a value node (a characteristic
- * value in the tree) has no toValue and carries the value's internal key.
+ * with. A text node names 0HIER_NODE in toValue. A characteristic value in the tree
+ * carries its internal key; with the nodes below it, it names its InfoObject in
+ * toValue, and without a toValue it stands for the value alone.
  */
 export function buildNodeToken(v: FilterValue, hierarchy: string, ref: HierarchyRef = {}): string {
   const node = v.value ?? '';
@@ -2327,7 +2331,8 @@ export function buildNodeToken(v: FilterValue, hierarchy: string, ref: Hierarchy
     throw new Error(`Hierarchy node '${v.value}': excluding a node is not supported.`);
   }
   const fromDescAttr = v.description !== undefined ? ` fromValueDesc="${escapeXml(v.description)}"` : '';
-  const toValue = v.value_node ? '' : `\n      ${TEXT_NODE_TO_VALUE}`;
+  const toInfoObject = v.value_node ? v.node_infoobject : TEXT_NODE;
+  const toValue = toInfoObject ? `\n      ${nodeToValue(toInfoObject)}` : '';
   const attrs = hierarchyRefAttrs(ref);
   return `<Qry:tokens xsi:type="Qry:SelectionRange" usageType="asFilter" selectionType="nodes"${fromDescAttr} ${attrs.date} hierarchyName="${escapeXml(hierarchy)}" hierarchyNameFlag="Value" ${attrs.version} operator="Equal">
       <Qry:fromValue internalValue="${escapeXml(v.internal_value ?? node)}">
@@ -2536,6 +2541,15 @@ function restrictedCharacteristics(structureXml: string): Set<string> {
   return out;
 }
 
+/** A text node, a characteristic value with the nodes below it, or a characteristic value alone. */
+export type HierarchyNodeKind = 'text' | 'subtree' | 'value';
+
+const NODE_KIND_LABEL = {
+  text: 'text node',
+  subtree: 'characteristic value with its subtree',
+  value: 'characteristic value',
+} as const;
+
 /** One node of a hierarchy as the query editor reads it. */
 export interface QueryHierarchyNode {
   /** External name: the node name of a text node, the external key of a value. */
@@ -2544,26 +2558,37 @@ export interface QueryHierarchyNode {
   internal: string;
   text: string;
   textNode: boolean;
+  kind: HierarchyNodeKind;
+  /** InfoObject of the node; empty for a value of the characteristic itself without nodes below. */
+  infoObject: string;
 }
 
 /** Nodes by external name and by internal key; a text node wins over a value of the same name. */
 export type QueryHierarchyIndex = Map<string, QueryHierarchyNode>;
 
-/** Parse the answer of /sap/bw/modeling/comp/hierarchy; undefined when the hierarchy does not exist. */
+/**
+ * Parse the answer of /sap/bw/modeling/comp/hierarchy; undefined when the hierarchy does not exist.
+ * A characteristic value with nodes below it is served twice: as the node with its InfoObject and
+ * node="true", and as the first leaf below, which is the value alone.
+ */
 export function parseQueryHierarchy(xml: string): QueryHierarchyIndex | undefined {
   if (!/<hierarchy\b[^>]*\bname="/.test(xml)) return undefined;
   const values: QueryHierarchyNode[] = [];
+  const subtrees: QueryHierarchyNode[] = [];
   const texts: QueryHierarchyNode[] = [];
   for (const m of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
     const attr = (n: string) => unescapeXml(m[1].match(new RegExp(`\\b${n}="([^"]*)"`))?.[1] ?? '');
     const iobj = attr('iobj');
     if (iobj.startsWith('1HIER_REST')) continue;
-    const node: QueryHierarchyNode = { name: attr('ext'), internal: attr('int'), text: attr('txt'), textNode: iobj === TEXT_NODE };
+    const kind: HierarchyNodeKind = iobj === TEXT_NODE ? 'text' : iobj && attr('node') === 'true' ? 'subtree' : 'value';
+    const node: QueryHierarchyNode = {
+      name: attr('ext'), internal: attr('int'), text: attr('txt'), textNode: kind === 'text', kind, infoObject: iobj,
+    };
     if (!node.name && !node.internal) continue;
-    (node.textNode ? texts : values).push(node);
+    ({ text: texts, subtree: subtrees, value: values })[kind].push(node);
   }
   const index: QueryHierarchyIndex = new Map();
-  for (const n of values) {
+  for (const n of [...subtrees, ...values]) {
     index.set(n.internal, n);
     index.set(n.name, n);
   }
@@ -2571,20 +2596,39 @@ export function parseQueryHierarchy(xml: string): QueryHierarchyIndex | undefine
   // Per kind as well, under the key without leading zeros: a hierarchy can hold a text node and
   // a characteristic value of the same name, and a value answers to its external key (as shown)
   // and its internal one (zero-padded) alike.
-  for (const n of values) for (const k of [n.name, n.internal]) index.set(kindKey('value', k), n);
-  for (const n of texts) for (const k of [n.name, n.internal]) index.set(kindKey('text', k), n);
+  for (const n of [...values, ...subtrees, ...texts]) {
+    for (const k of [n.name, n.internal]) index.set(kindKey(n.kind, k), n);
+  }
   return index;
 }
 
-const kindKey = (kind: 'text' | 'value', name: string): string => `${kind}:${name.replace(/^0+(?=.)/, '')}`;
+const kindKey = (kind: HierarchyNodeKind, name: string): string => `${kind}:${name.replace(/^0+(?=.)/, '')}`;
 
-/** The text node and the characteristic value a name stands for in a hierarchy, either or both. */
+/** The nodes a name stands for in a hierarchy, one per kind at most. */
 export function hierarchyNodesNamed(
   index: QueryHierarchyIndex,
   name: string
-): { text?: QueryHierarchyNode; value?: QueryHierarchyNode } {
-  return { text: index.get(kindKey('text', name)), value: index.get(kindKey('value', name)) };
+): Partial<Record<HierarchyNodeKind, QueryHierarchyNode>> {
+  const named: Partial<Record<HierarchyNodeKind, QueryHierarchyNode>> = {};
+  for (const kind of ['text', 'subtree', 'value'] as const) {
+    const node = index.get(kindKey(kind, name));
+    if (node) named[kind] = node;
+  }
+  return named;
 }
+
+/** The InfoObject a node restriction names in toValue; undefined for a value alone. */
+function toValueInfoObject(node: QueryHierarchyNode, characteristic: string): string | undefined {
+  if (node.kind !== 'value') return node.infoObject;
+  return node.infoObject && node.infoObject.toUpperCase() !== characteristic.toUpperCase() ? node.infoObject : undefined;
+}
+
+/** What a node becomes in a hierarchy that does not have its name as the same kind. */
+const KIND_FALLBACK: Record<HierarchyNodeKind, HierarchyNodeKind[]> = {
+  text: ['text', 'subtree', 'value'],
+  subtree: ['subtree', 'value', 'text'],
+  value: ['value', 'subtree', 'text'],
+};
 
 /** Read a hierarchy the way the query editor does: in the context of the query's provider. */
 async function readQueryHierarchy(
@@ -2613,16 +2657,16 @@ export type SwitchTargetLookup = (characteristic: string) => QueryHierarchyIndex
  * the target hierarchy is known for the characteristic, each node takes its internal
  * key, text and node kind from there — a node can be a text node in one hierarchy
  * and a value in another. Otherwise a renamed node keeps no text, since the stored
- * one describes the old node. A node that keeps its name but changes its kind because the
- * target has it only as the other kind is listed in kindChanges. A version or key date in
+ * one describes the old node. A node that changes its kind because the target does not
+ * have the name as the same kind is listed in kindChanges. A version or key date in
  * ref replaces the one the switched restrictions have. Returns the rewritten XML and the
  * number of tokens changed.
  */
 export interface NodeKindChange {
   characteristic: string;
   node: string;
-  from: 'text node' | 'characteristic value';
-  to: 'text node' | 'characteristic value';
+  from: (typeof NODE_KIND_LABEL)[HierarchyNodeKind];
+  to: (typeof NODE_KIND_LABEL)[HierarchyNodeKind];
 }
 
 export function switchHierarchyInXml(
@@ -2671,14 +2715,16 @@ export function switchHierarchyInXml(
     const renamed = node ? nodeMap[node] : undefined;
     const targetName = renamed ?? node;
     const cha = groups.find((g) => offset >= g.start && offset < g.end)?.cha;
-    // A node keeps its kind across the switch where the target hierarchy has the name as both.
+    // A node keeps its kind across the switch where the target hierarchy has the name as that kind.
     const targetIndex = cha ? targets?.(cha) : undefined;
     const named = targetIndex ? hierarchyNodesNamed(targetIndex, targetName) : {};
-    const wasTextNode = /<Qry:toValue\b/.test(body);
-    const target = (wasTextNode ? named.text ?? named.value : named.value ?? named.text) ?? targetIndex?.get(targetName);
-    if (target && cha && target.textNode !== wasTextNode) {
-      const kind = (text: boolean) => (text ? 'text node' : 'characteristic value') as NodeKindChange['from'];
-      kindChanges.push({ characteristic: cha, node: targetName, from: kind(wasTextNode), to: kind(target.textNode) });
+    const toInfoObject = unescapeXml(body.match(/<Qry:toValue\b[\s\S]*?<Qry:value>([^<]*)<\/Qry:value>/)?.[1] ?? '');
+    const wasKind: HierarchyNodeKind = !toInfoObject ? 'value' : toInfoObject === TEXT_NODE ? 'text' : 'subtree';
+    const target = KIND_FALLBACK[wasKind].map((kind) => named[kind]).find(Boolean) ?? targetIndex?.get(targetName);
+    const targetInfoObject = target && cha ? toValueInfoObject(target, cha) : undefined;
+    // A value of another InfoObject names it in toValue whether or not nodes are below it.
+    if (target && cha && target.kind !== wasKind && !(toInfoObject && toInfoObject === targetInfoObject)) {
+      kindChanges.push({ characteristic: cha, node: targetName, from: NODE_KIND_LABEL[wasKind], to: NODE_KIND_LABEL[target.kind] });
     }
     if (target) {
       const newFromValue = fromValue
@@ -2686,7 +2732,7 @@ export function switchHierarchyInXml(
         .replace(/<Qry:value>[^<]*<\/Qry:value>/, `<Qry:value>${escapeXml(target.name)}</Qry:value>`);
       body = body.replace(fromValue, newFromValue);
       body = body.replace(/\s*<Qry:toValue\b[\s\S]*?<\/Qry:toValue>/, '');
-      if (target.textNode) body = body.replace(newFromValue, `${newFromValue}\n      ${TEXT_NODE_TO_VALUE}`);
+      if (targetInfoObject) body = body.replace(newFromValue, `${newFromValue}\n      ${nodeToValue(targetInfoObject)}`);
       if (renamed !== undefined && renamed !== node) {
         newOpen = newOpen.replace(/\s*fromValueDesc="[^"]*"/, '');
         if (target.text) newOpen = newOpen.replace(/ selectionType="nodes"/, `$& fromValueDesc="${escapeXml(target.text)}"`);
@@ -2730,28 +2776,29 @@ function hierarchyNodeResolver(client: BwClient, provider: string) {
     return cache.get(k)!;
   };
   const checkNode = (
-    nodes: QueryHierarchyIndex, cha: string, hierarchy: string, node: string, nodeType?: 'text' | 'value'
+    nodes: QueryHierarchyIndex, cha: string, hierarchy: string, node: string, nodeType?: HierarchyNodeKind
   ) => {
-    const { text, value } = hierarchyNodesNamed(nodes, node);
+    const named = hierarchyNodesNamed(nodes, node);
+    const found = (['text', 'subtree', 'value'] as const).filter((kind) => named[kind]);
     const where = `Hierarchy ${hierarchy.toUpperCase()} of ${cha}`;
-    if (nodeType === 'text' || nodeType === 'value') {
-      const row = nodeType === 'text' ? text : value;
-      if (!row) {
-        const other = nodeType === 'text' ? value : text;
-        throw new Error(
-          `${where} has no ${nodeType === 'text' ? 'text node' : 'characteristic value'} '${node}'` +
-          (other ? `; '${node}' is a ${nodeType === 'text' ? 'characteristic value' : 'text node'} there.` : '.'),
-        );
+    if (nodeType) {
+      const row = named[nodeType];
+      if (row) return row;
+      if (nodeType === 'subtree' && named.value) {
+        throw new Error(`${where} has no nodes below the characteristic value '${node}'; pass node_type "value" for the value itself.`);
       }
-      return row;
-    }
-    if (text && value) {
       throw new Error(
-        `${where} has '${node}' twice: as a text node ('${text.text || text.name}') and as a characteristic value ` +
-        `('${value.text || value.name}'). Pass node_type "text" or "value" with the value to say which one is meant.`,
+        `${where} has no ${NODE_KIND_LABEL[nodeType]} '${node}'` +
+        (found.length ? `; '${node}' is a ${found.map((kind) => NODE_KIND_LABEL[kind]).join(' and a ')} there.` : '.'),
       );
     }
-    const row = text ?? value ?? nodes.get(node);
+    if (found.length > 1) {
+      const list = found.map((kind) => `"${kind}" (${NODE_KIND_LABEL[kind]} '${named[kind]!.text || named[kind]!.name}')`);
+      throw new Error(
+        `${where} has '${node}' more than once. Pass node_type with the value to say which one is meant: ${list.join(', ')}.`,
+      );
+    }
+    const row = (found.length ? named[found[0]] : undefined) ?? nodes.get(node);
     if (!row) throw new Error(`${where} has no node '${node}'.`);
     return row;
   };
@@ -2762,7 +2809,11 @@ function hierarchyNodeResolver(client: BwClient, provider: string) {
       const nodes = await nodesOf(cha, r.hierarchy, refOf(r));
       if (!nodes) {
         // Unread hierarchy: the caller's word is all there is to tell the two kinds apart.
-        for (const v of r.values ?? []) if (v.node_type) v.value_node = v.node_type === 'value';
+        for (const v of r.values ?? []) {
+          if (!v.node_type) continue;
+          v.value_node = v.node_type !== 'text';
+          v.node_infoobject = v.node_type === 'subtree' ? cha : undefined;
+        }
         continue;
       }
       for (const v of r.values ?? []) {
@@ -2770,6 +2821,7 @@ function hierarchyNodeResolver(client: BwClient, provider: string) {
         v.value = row.name;
         v.internal_value = row.internal;
         v.value_node = !row.textNode;
+        v.node_infoobject = row.textNode ? undefined : toValueInfoObject(row, cha);
         if (v.description === undefined && row.text) v.description = row.text;
       }
     }
@@ -2848,11 +2900,10 @@ async function checkHierarchyNodes(
         if (!openTag.includes(`hierarchyName="${from}"`) || !openTag.includes('xsi:type="Qry:SelectionRange"')) continue;
         const node = unescapeXml(t[0].match(/<Qry:fromValue\b[^>]*>[\s\S]*?<Qry:value>([^<]*)<\/Qry:value>/)?.[1] ?? '');
         if (!node) continue;
-        // Existence only: where the target has the name as text node and as value, the switch
-        // keeps the kind the node has now.
+        // Existence only: where the target has the name as several kinds, the switch keeps the
+        // kind the node has now.
         const target = op.node_map?.[node] ?? node;
-        const named = hierarchyNodesNamed(nodes, target);
-        if (!named.text && !named.value && !nodes.get(target)) {
+        if (Object.keys(hierarchyNodesNamed(nodes, target)).length === 0 && !nodes.get(target)) {
           throw new Error(`Hierarchy ${op.to_hierarchy!.toUpperCase()} of ${cha} has no node '${target}'.`);
         }
       }
@@ -4703,8 +4754,8 @@ export async function bwUpdateQueryKeyFigures(
     ...(nodeKindChanges.length > 0
       ? {
           warning:
-            `${nodeKindChanges.length} node(s) changed their kind in the switch: the target hierarchy has the name only ` +
-            'as the other kind. Check them in node_kind_changed; name the intended node with node_map where it is called differently there.',
+            `${nodeKindChanges.length} node(s) changed their kind in the switch: the target hierarchy does not have the name ` +
+            'as the same kind. Check them in node_kind_changed; name the intended node with node_map where it is called differently there.',
           node_kind_changed: nodeKindChanges,
         }
       : {}),

@@ -301,8 +301,16 @@ function parseSelectionGroups(
       if (hierarchyVersion) tok['hierarchyVersion'] = hierarchyVersion;
       const hierarchyDate = fixed('hierarchyDateTo', 'Qry:dateTo');
       if (hierarchyDate && !/^0+$/.test(hierarchyDate)) tok['hierarchyDate'] = hierarchyDate;
-      // A text node names 0HIER_NODE in toValue; a value node of the hierarchy has none.
-      if (tok['selectionType'] === 'nodes' && t['Qry:toValue'] === undefined) tok['valueNode'] = true;
+      // A text node names 0HIER_NODE in toValue, a value node with the nodes below it its
+      // InfoObject; a value node alone has none.
+      if (tok['selectionType'] === 'nodes') {
+        const nodeInfoObject = String(toValue?.['Qry:value'] ?? '');
+        if (toValue === undefined) tok['valueNode'] = true;
+        else if (nodeInfoObject && nodeInfoObject !== '0HIER_NODE') {
+          tok['valueNode'] = true;
+          tok['subtree'] = true;
+        }
+      }
       return tok;
     });
     return {
@@ -747,7 +755,7 @@ export function formatMemberSelection(selections: Record<string, unknown>[]): st
       }
       if (t['selectionType'] === 'nodes') {
         const kind = t['valueNode'] ? 'value node' : 'node';
-        restrictions.push(`${not}${iobj}=${kind} ${value}${inHierarchy}`);
+        restrictions.push(`${not}${iobj}=${kind} ${value}${t['subtree'] ? ' with subtree' : ''}${inHierarchy}`);
         continue;
       }
       const op = t['operator'] === 'Equal' ? '=' : ` ${String(t['operator'] ?? '')} `;
