@@ -17,6 +17,7 @@
 
 ### Improved
 
+- **What a deleted query leaves behind is documented** — the description of `bw_delete` says that BW keeps the object directory entry (`R3TR ELEM`) of a deleted query. The request is the one the modeling tools send; the entry can be removed in transaction SE03 (#67).
 - **Dependency advisories** — `axios`, `hono` and `node-forge` are updated within their version ranges; `npm audit` reports no open advisory.
 - **The request limit of `bw_delete_request` is visible** — with `all_requests` one call handles at most 200 requests. The description says so, and the answer does when the limit was reached and older requests may be left.
 

@@ -2208,6 +2208,8 @@ const TOOL_DEFINITIONS = [
         'Sequence: lock (with /m) → DELETE → unlock. No activation needed — deletion is immediate. ' +
         'Queries (object_type "query", alias "elem") use a dedicated delete sequence; deleting a query ' +
         'does NOT delete the reusable components (variables, CKFs, RKFs) it references — only the query itself. ' +
+        'BW keeps the object directory entry of a deleted query (TADIR, R3TR ELEM), as it does for a delete in the ' +
+        'modeling tools; where it matters, it is removed in transaction SE03. ' +
         'A variable is deleted with object_type "variable"; a variable named under "query" or "elem" is recognised and deleted the same way. ' +
         'Planning sequences ("plsq"), planning filters ("filter") and conversion types ("ctrt", "uomt") are ' +
         'deleted on their active path; a filter still used by a sequence is refused with the sequence named. ' +
