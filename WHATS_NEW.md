@@ -8,6 +8,63 @@ For the complete, structured change history see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
+## What's New — v2.3.0 · Deep Query Modeling
+
+Queries and their reusable components can now be modeled in the depth the modeling tools
+offer: everything a filter, a structure member, a cell, an exception or a variable can
+hold is within reach, and `bw_get_query` shows all of it. Nothing changes in the
+configuration.
+
+### 🔎 Queries
+
+- **Filter** — default values next to the fixed filter, comparison operators, intervals
+  with bounds from variables and an offset, hierarchy nodes and node variables. A query
+  can use a reusable filter, drop it again, or save its own filter as one
+- **Structure members** — restrictions by variables with operator and offset, constant
+  selection per characteristic, currency translation and unit conversion, highlighting,
+  technical names, cumulation direction, delta disaggregation, and the formula operators
+  `LEAF`, `SCAL` and `VECT`
+- **Conditions** — the new operation `update_conditions` keeps only the rows or columns
+  whose values meet a comparison or a ranking such as the ten largest
+- **Cells and exceptions** — selection cells on an intersection, every member property
+  on a cell, priorities between the two structures; exceptions narrowed per
+  characteristic and shown in characteristic cells
+- **Layout and characteristics** — place and move elements without losing their
+  settings, display attributes, filter value selection, and a hierarchy that comes from
+  variables
+- **Settings** — key date, zero suppression mode, remote access and the runtime
+  properties (read mode, cache, operations in SAP HANA and the rest), checked against
+  the value rules of the system
+- **Generate** — `bw_activate` with operation `generate_query` regenerates the runtime
+  object of a query (BW/4HANA)
+
+### Reusable components
+
+- **Restricted and calculated key figures** — a restricted key figure on another
+  reusable key figure, restrictions with variables and hierarchy nodes, display and
+  planning properties, and the folders they are filed under
+- **Structures** — formula and selection members, saving a query structure as a reusable
+  one, and turning a reusable structure back into one of the query's own
+- **Filters** — reusable filters on any InfoProvider, not only on aggregation levels
+- **Variables** — default values, default hierarchy and default node, characteristic
+  value variables replaced from another variable, formula variables by replacement path
+- **Copy** — `copy_component` saves a key figure, structure, variable or filter under a
+  new name
+
+### Also in this release
+
+- **Key figures** — `bw_update_infoobject` changes the type of an existing key figure,
+  for example a number into an amount
+- **No leftovers** — a variable whose last use is removed leaves the query with it, and
+  a property set on a member holds against the other structure
+- **Changed** — `access_type` of `update_characteristic` now sets the access type for
+  result values; the value help in new lines has its own parameter
+- **Tool surface** — 23 focused tools as before, 185 operations instead of 180
+
+Details: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
 ## What's New — v2.2.0 · BPC Business Process Flows
 
 The server reaches into embedded BPC for the first time: the process templates of a

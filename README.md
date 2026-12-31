@@ -66,64 +66,54 @@ Three blog posts about this project (all available in German and English):
 
 ---
 
-## 🆕 What's New — v2.3.0 · Deep Query Modeling
+## 🆕 What's New — v2.4.0 · aDSO Data, ODP DataSources and Transports
 
-Queries and their reusable components can now be modeled in the depth the modeling tools
-offer: everything a filter, a structure member, a cell, an exception or a variable can
-hold is within reach, and `bw_get_query` shows all of it. Nothing changes in the
-configuration.
+This release adds daily operations that so far needed the BW/4HANA Cockpit, Eclipse or SAP
+GUI: emptying an aDSO, keeping DataSources in line with their source, moving objects between
+transports, and reading what a report variant holds. Nothing changes in the configuration.
 
-### 🔎 Queries
+### 🗄️ Data and DataSources
 
-- **Filter** — default values next to the fixed filter, comparison operators, intervals
-  with bounds from variables and an offset, hierarchy nodes and node variables. A query
-  can use a reusable filter, drop it again, or save its own filter as one
-- **Structure members** — restrictions by variables with operator and offset, constant
-  selection per characteristic, currency translation and unit conversion, highlighting,
-  technical names, cumulation direction, delta disaggregation, and the formula operators
-  `LEAF`, `SCAL` and `VECT`
-- **Conditions** — the new operation `update_conditions` keeps only the rows or columns
-  whose values meet a comparison or a ranking such as the ten largest
-- **Cells and exceptions** — selection cells on an intersection, every member property
-  on a cell, priorities between the two structures; exceptions narrowed per
-  characteristic and shown in characteristic cells
-- **Layout and characteristics** — place and move elements without losing their
-  settings, display attributes, filter value selection, and a hierarchy that comes from
-  variables
-- **Settings** — key date, zero suppression mode, remote access and the runtime
-  properties (read mode, cache, operations in SAP HANA and the rest), checked against
-  the value rules of the system
-- **Generate** — `bw_activate` with operation `generate_query` regenerates the runtime
-  object of a query (BW/4HANA)
+- **Empty an aDSO in one call** — `bw_data` with operation `delete_all` clears the inbound
+  table, the active table, the change log and all requests. Without `confirm` it only shows
+  what would be deleted
+- **DataSources on ODP source systems** — create a DataSource from an ODP of any context (BW,
+  SAPI, ABAP CDS and others), and list the ODPs a source system offers
+- **Replicate a DataSource** — take over new, changed and dropped fields from the source, or
+  only report the differences with `check_only`
 
-### Reusable components
+### Transports and report variants
 
-- **Restricted and calculated key figures** — a restricted key figure on another
-  reusable key figure, restrictions with variables and hierarchy nodes, display and
-  planning properties, and the folders they are filed under
-- **Structures** — formula and selection members, saving a query structure as a reusable
-  one, and turning a reusable structure back into one of the query's own
-- **Filters** — reusable filters on any InfoProvider, not only on aggregation levels
-- **Variables** — default values, default hierarchy and default node, characteristic
-  value variables replaced from another variable, formula variables by replacement path
-- **Copy** — `copy_component` saves a key figure, structure, variable or filter under a
-  new name
+- **Move objects between transports** — single objects or a whole task, with their locks; or
+  place a task under another request (BW/4HANA)
+- **Values of ABAP report variants** — `bw_read` with type `program_variant` shows every
+  parameter and select-option, dynamic dates and TVARVC variables included. Process chains
+  show these values at their program steps. Works on BW 7.5 as well
+
+### Hierarchies in queries
+
+- **A value with its subtree** — a node restriction takes `node_type` `"subtree"`, next to
+  `"value"` and `"text"`
+- **Version and key date** — a node restriction can fix both, so hierarchies valid for a
+  period only can be used
+- **Time-dependent hierarchy structures** — create and change hierarchies whose nodes have a
+  validity of their own
 
 ### Also in this release
 
-- **Key figures** — `bw_update_infoobject` changes the type of an existing key figure,
-  for example a number into an amount
-- **No leftovers** — a variable whose last use is removed leaves the query with it, and
-  a property set on a member holds against the other structure
-- **Changed** — `access_type` of `update_characteristic` now sets the access type for
-  result values; the value help in new lines has its own parameter
-- **Tool surface** — 23 focused tools as before, 185 operations instead of 180
+- **Search by change date** — `changed_from` and `changed_to` on `bw_find` with operation
+  `search`
+- **CompositeProviders over SAP HANA views** — fields can be added when a view is among the inputs
+- **Descriptions in the logon language** — on classic BW, descriptions follow `BW_LANGUAGE`
+- **Changed** — read tools refuse parameters they do not know instead of ignoring them, and a
+  characteristic value with nodes below it needs a `node_type`
+- **Tool surface** — 23 focused tools as before, 190 operations instead of 185
 
 Details: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-**Earlier releases** — the "What's New" notes for v2.2.0 and older are archived in [WHATS_NEW.md](WHATS_NEW.md); the full structured history is in [CHANGELOG.md](CHANGELOG.md).
+**Earlier releases** — the "What's New" notes for v2.3.0 and older are archived in [WHATS_NEW.md](WHATS_NEW.md); the full structured history is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.4.0] — 2026-12-31
 
 ### Added
 
@@ -30,11 +30,15 @@
 - **No empty DataSource from an unsupported source system** — `bw_create_datasource` accepted any source system and, on one that is not a HANA source system, left an inactive DataSource without fields that could not be activated. The source system and the source object are checked first; an unsupported source system type, a missing ODP or an ambiguous ODP name is refused before anything is created. `bw_list_remote_entities` refuses a source system type it cannot list instead of failing with a server error.
 - **Add a field to a CompositeProvider over a SAP HANA view** — `bw_update_composite_provider` with `add_field` failed with HTTP 404 as soon as a SAP HANA view was among the inputs: it looked the view up as an InfoProvider, under a name the server cuts to 30 characters. The view is now identified by its full repository path and its fields are read from SAP HANA; the new field is mapped from the view under its own name, next to the InfoProviders that bring it. Inputs that read from a view node below are no longer taken for providers. Verified on BW/4HANA: characteristic and key figure added from a calculation view, with and without the view as `source_providers`, and activated (#65).
 - **DataSources can be deleted** — `bw_delete` with `object_type` `rsds` takes the `source_system` of the DataSource; before, the name and source system could not be addressed and the delete failed.
-
 - **Hierarchies of a characteristic with a time-dependent hierarchy structure can be created and changed** — `bw_create_hierarchy` and `bw_update_hierarchy` sent the nodes without a validity, and the server refused every one of them with an error on the time interval. The nodes now carry their validity, the ones a replaced tree removes included. Verified on BW/4HANA: created, replaced with 1,885 nodes and activated.
 - **A value with a leading blank is a node of its own** — `bw_create_hierarchy` and `bw_update_hierarchy` removed the blanks around a value, so a hierarchy holding a value with a leading blank next to the same value without it was refused as containing a node twice, and could not be changed at all. Values are sent as given, and two values that differ only in case are two nodes as well. `bw_get_hierarchy` puts such a value in quotes.
 - **A failed tree replacement leaves no revised version behind** — when the server refused the new nodes, `bw_update_hierarchy` left the revised version it had opened for the change, an unchanged copy of the active one. It is removed again; a revised version that existed before the call stays.
 - **Errors of the hierarchy tools stay short** — a refused write answers with messages for every node, several megabytes for a large tree. The tools return the first ten and the number of the rest.
+
+### Notes
+
+- **Calls that may need a change** — a read tool now refuses a parameter it does not know, and a hierarchy node that is a characteristic value with nodes below it needs a `node_type` (`"subtree"` or `"value"`).
+- The default tool surface stays at 23 tools; the full one grows from 185 to 190 operations (`bw_get_program_variant`, `bw_delete_adso_data_all`, `bw_replicate_datasource`, `bw_move_transport_objects`, `bw_reassign_transport_task`). On a classic release 77 of them are offered: `bw_get_program_variant` and `bw_replicate_datasource` are added there, the latter not verified on BW 7.5.
 
 ## [2.3.0] — 2026-12-09
 
